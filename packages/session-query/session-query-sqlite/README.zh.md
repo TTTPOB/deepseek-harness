@@ -58,6 +58,8 @@ kind: "package-reference"
 | `sessionPageSnapshotTtlMs` | `60000` | 继承的会话列表快照有效期（毫秒） |
 | `sessionPageSnapshotCapacity` | `8` | 继承的会话列表快照容量 |
 | `maxIndexedSessionBytes` | `33554432` | 读入索引的持久化日志产物字节上限；超过该值的会话不进入搜索，并通过 `ctx.logger.warn` 报告 |
+| `indexedUserMessageSourceKinds` | `user`、`agent-message`、`subagent-settled`、`tool-jobs`、`compact-checkpoint`、`goal`、`user-approval`、`session-reference` | 精确匹配的 `source.kind` 白名单；空列表排除所有用户角色事件 |
+| `maxIndexedToolResultCodePoints` | `10000` | 按提取后的结果文本计 Unicode 码点，等于上限仍入索引；`0` 排除所有非空工具结果 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-session-query-sqlite)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
@@ -66,7 +68,10 @@ kind: "package-reference"
 
 `openAt: startup` 在激活时启动后台预热；`openAt: first-search` 在首次搜索时启动。全库搜索最多等待 `warmupWaitMs` 毫秒；索引仍未就绪时返回可重试的 `SESSION_QUERY_INDEX_WARMING`。文档键就绪后，带 `id` 过滤器的 `searchEvents` 可直接刷新并搜索指定会话，无需等待全库预热。取消请求只取消该请求的等待。
 
-`searchSessions` 按每个会话匹配度最高的事件对命中分组；`searchEvents` 返回单条事件以及同一索引观察的 `session` 头信息。两种方法都支持 `sessionFilters: [{ kind: 'id', values: ids }]`；省略会话过滤器时搜索全库，不存在的 ID 不产生结果。元数据过滤器在排序前缩小结果；默认搜索全部 `current`、`shadowed` 与 `log-only` 事件。
+`searchSessions` 按每个会话匹配度最高的事件对命中分组；`searchEvents` 返回单条事件以及同一索引观察的 `session` 头信息。两种方法都支持 `sessionFilters: [{ kind: 'id', values: ids }]`；省略会话过滤器时搜索全库，不存在的 ID 不产生结果。元数据过滤器在排序前缩小结果。除非指定表面过滤器，否则搜索覆盖 `current`、`shadowed` 与 `log-only` 三个表面上的已索引事件。
+
+索引排除 `tool/call` 调度事件，但仍可搜索助手消息中的工具调用块。只有 `source.kind` 列在 `indexedUserMessageSourceKinds` 中的 `user/message` 才有资格入索引。提取的文本超过 `maxIndexedToolResultCodePoints` 时，整条 `tool/result` 都不入索引。这些规则适用于实时与持久化事件，不修改日志。
+
 #### 查询语法
 
 | 写法 | 匹配方式 |
@@ -83,7 +88,7 @@ kind: "package-reference"
 
 每个不透明的 v3 游标绑定规范化后的搜索请求。如果游标由旧搜索语义生成，请重新开始搜索。续页会对当前语料重新排名，从游标记录的位置开始返回。若两页之间语料发生变化，结果可能重复或遗漏。
 
-`unicode61` tokenizer 匹配 token 与短语，而非任意子字符串：`AI` 不匹配 token `BRAID`。需要执行字面、空白灵活的字符串子串扫描时，使用带 `text` 子句的 `ctx.sessionQuery.filterEvents()`。
+汉字、平假名、片假名和韩文字符分别作为独立词元：`日本文章` 与 `"日本文章"` 都能匹配 `日本文章的结构` 中的相邻词元。查询项可以跨文字系统，例如 `prefix日本suffix`。其余文字仍由 `unicode61` 划分词元：`AI` 不匹配 `BRAID`。需要按字面扫描并允许空白变化时，使用带 `text` 子句的 `ctx.sessionQuery.filterEvents()`。
 
 ### 何时推迟或关闭搜索
 
@@ -133,7 +138,7 @@ kind: "package-reference"
 
 ### Schema 归属
 
-数据库携带 application id 与 schema 版本 8。打开时拒绝其他应用程序拥有的文件或规范数据库，拒绝未知用户表；只有已识别的不兼容派生 schema 才会原地重置——因此不相关或 session-persistence 数据库绝不会被触碰。在 POSIX 文件系统上，缺失的目录与数据库文件以仅所有者可访问的方式创建（进程 umask 前为 `0700` 与 `0600`）。每个派生索引路径在一个进程中只能由一个服务拥有；世代与 TEMP 遮蔽状态由连接持有。
+数据库携带 application id、schema 版本与内容指纹。已识别的派生索引在版本或指纹不一致时原地重置；原地重建不保证文件变小。指纹包含生效的白名单、工具结果上限、持久化会话大小上限与索引文本转换版本。打开时拒绝其他应用程序拥有的文件、规范数据库及含未知用户表的数据库。在 POSIX 文件系统上，缺失的目录与数据库文件以仅所有者可访问的方式创建（进程 umask 前为 `0700` 与 `0600`）。每个派生索引路径在一个进程中只能由一个服务拥有；世代与 TEMP 遮蔽状态由连接持有。
 
 文档键旁路库从 schema 1 原地升级，主库保持原有 schema 与路径。世代不匹配时，旁路库从主 FTS 表开始或继续分批重建，不读取会话日志。每批提交时记录进度，查询不会使用半成品。
 
@@ -157,7 +162,7 @@ kind: "package-reference"
 <a id="model-experience"></a>
 ## 模型体验
 
-无，因为后端只向调用方返回排序后的命中，不注册面向模型的上下文。
+本包不注册面向模型的上下文。调用本后端的搜索工具只收到已索引事件，因此搜索结果可能不含仍可显式读取的事件。
 
 #### KV Cache 影响
 
@@ -172,7 +177,8 @@ kind: "package-reference"
 
 - **无调用方授权**——这是上下文范围内的可信服务；模型工具或 UI 必须强制执行自己的访问策略。
 - **worker 同步执行查询**——大型 MATCH 可能让其他索引操作在 worker 上排队，但不会阻塞 Host 事件循环。
-- **Token 召回，而非任意子字符串**——`unicode61` tokenizer 不会匹配更大 token 中的子字符串；对字面扫描使用 `filterEvents()`。
+- **搜索不等于读取完整日志**——被排除的事件不会命中。使用 `observeSession()` 及其 `readEvents()` 方法读取原始事件。
+- **词元召回，而非任意子字符串**——除上文所述的 CJK 单字切分外，`unicode61` 不匹配词元内部的子字符串；对字面扫描使用 `filterEvents()`。
 - **AND 只在单条事件内生效**——词散落在同一会话的不同事件中时，不算匹配。
 - **单一所有者的派生索引**——每个索引路径必须仅归一个进程中的一个服务所有；不支持外部写入者与多进程共享。
 - **外部文件更改不实时发现**——其他进程修改持久化文件不会产生当前进程的生命周期通知；重启查询服务或替换持久化服务后，首次搜索重新扫描元数据。

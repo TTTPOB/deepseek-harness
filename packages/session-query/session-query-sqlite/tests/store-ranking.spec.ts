@@ -8,7 +8,7 @@ import { SearchStore } from '../src/store.ts'
 type RankedRow = { session_id: string; score: number }
 
 async function scoreTwins(text: string, before: string[], after: string[]) {
-  using db = await openSearchDatabase(':memory:', 'wal', ':memory:')
+  using db = await openSearchDatabase(':memory:', 'wal', ':memory:', 'fixture')
   const stored = SessionId('stored')
   const live = SessionId('live')
   db.exec(`INSERT INTO persisted_sessions(id,version,created_at,revision,generation)
@@ -46,7 +46,7 @@ it('keeps compound scores close across sources at an IDF rounding boundary', asy
 })
 
 it('adds historical-IDF phrase scores and gives identical live and stored documents identical scores', async () => {
-  using db = await openSearchDatabase(':memory:', 'wal', ':memory:')
+  using db = await openSearchDatabase(':memory:', 'wal', ':memory:', 'fixture')
   const text = 'alpha bridge alpha beta'
   const stored = SessionId('stored-twin')
   const live = SessionId('live-twin')

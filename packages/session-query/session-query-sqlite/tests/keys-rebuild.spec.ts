@@ -11,7 +11,7 @@ it('resumes copying sidecar rows after close, and never marks a partial copy rea
   try {
     let checkpoint: number
     {
-      using db = await openSearchDatabase(path, 'wal', keys, 'normal')
+      using db = await openSearchDatabase(path, 'wal', keys, 'fixture', 'normal')
       db.exec(`WITH RECURSIVE offsets(seq) AS (
         VALUES (0) UNION ALL SELECT seq + 1 FROM offsets WHERE seq < 3999
       ) INSERT INTO persisted_docs (text, session_id, seq, type, time, surface, codepoint_length)
@@ -25,7 +25,7 @@ it('resumes copying sidecar rows after close, and never marks a partial copy rea
       expect(db.prepare('SELECT max(doc_rowid) AS cursor FROM keys.persisted_doc_keys').get()?.cursor).toBe(checkpoint)
     }
     {
-      using db = await openSearchDatabase(path, 'wal', keys, 'normal')
+      using db = await openSearchDatabase(path, 'wal', keys, 'fixture', 'normal')
       expect(rebuildDocumentKeysBatch(db)).toBe(false)
       expect(db.prepare('SELECT rebuild_cursor FROM keys.key_state').get()?.rebuild_cursor).toBeGreaterThan(checkpoint)
       let finished = false
@@ -49,7 +49,7 @@ it('uses NORMAL only in WAL and applies the policy to both attached files', asyn
     for (const [label, journal, synchronous] of [
       ['default', 'wal', undefined], ['wal-normal', 'wal', 'normal'], ['rollback-normal', 'delete', 'normal'],
     ] as const) {
-      using db = await openSearchDatabase(path, journal, keys, synchronous)
+      using db = await openSearchDatabase(path, journal, keys, 'fixture', synchronous)
       sync.set(label, ['main', 'keys'].map(schema => db.prepare(`PRAGMA ${schema}.synchronous`).get()?.synchronous))
     }
     expect(sync.get('rollback-normal')).toEqual(sync.get('default'))

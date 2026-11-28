@@ -5,7 +5,7 @@ import { mkdir, open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 /** Current derived-index schema version. Incompatible versions reset in place. */
-export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 8
+export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 9
 
 /** SQLite application id protecting unrelated databases from derived resets. */
 export const SESSION_QUERY_SQLITE_APPLICATION_ID = 0x44534851
@@ -55,11 +55,12 @@ async function createDatabaseFile(path: string): Promise<void> {
  * @param path - dedicated derived-index path or `:memory:`; missing filesystem paths are created owner-only.
  * @param journalMode - validated SQLite journal mode.
  * @param keysPath - dedicated document-key sidecar path or `:memory:`; must differ from `path`.
+ * @param contentFingerprint - resolved document policy digest; a mismatch resets the derived schemas.
  * @param synchronous - validated synchronization mode; non-WAL modes always use FULL.
  * @returns initialized database handle owned by the search worker.
  */
 export async function openSearchDatabase(
-  path: string, journalMode: JournalMode, keysPath: string, synchronous: Synchronous = 'full',
+  path: string, journalMode: JournalMode, keysPath: string, contentFingerprint: string, synchronous: Synchronous = 'full',
 ): Promise<DatabaseSync> {
   const actual = path === ':memory:' ? path : resolve(path)
   const keys = keysPath === ':memory:' ? keysPath : resolve(keysPath)
@@ -83,14 +84,11 @@ export async function openSearchDatabase(
     if (applicationId === 0 && userTables.length > 0) {
       throw new Error(`session-search database at "${actual}" is not an empty or recognized derived index`)
     }
-    let reset = false
-    if (applicationId === SESSION_QUERY_SQLITE_APPLICATION_ID) {
-      assertDerivedUserTables(actual, userTables)
-      if (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION) {
-        resetDerivedSchema(db, userTables)
-        reset = true
-      }
-    }
+    const derived = applicationId === SESSION_QUERY_SQLITE_APPLICATION_ID
+    if (derived) assertDerivedUserTables(actual, userTables)
+    const reset = derived && (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION || db.prepare(
+      'SELECT content_fingerprint FROM search_state WHERE singleton = 1',
+    ).get()?.content_fingerprint !== contentFingerprint)
     db.prepare('ATTACH DATABASE ? AS keys').run(keys)
     const keyTables = listUserTables(db, 'keys')
     const { application_id: keysApplicationId } = db.prepare('PRAGMA keys.application_id').get() as { application_id: number }
@@ -106,18 +104,26 @@ export async function openSearchDatabase(
       if (unknownTables.length > 0) {
         throw new Error(`session-search document-key database at "${keys}" has unrecognized user tables: ${unknownTables.join(', ')}`)
       }
-      if (keysVersion !== 1 && keysVersion !== SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION) {
-        resetDerivedSchema(db, keyTables, 'keys')
-      }
     }
+    const resetKeys = keysApplicationId === SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID
+      && keysVersion !== 1 && keysVersion !== SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION
     // Apply mutating pragmas only after refusing foreign or canonical files.
     // journalMode is a validated closed union, not caller-controlled SQL.
     db.exec(`PRAGMA journal_mode = ${journalMode.toUpperCase()}`)
     db.exec(`PRAGMA keys.journal_mode = ${journalMode.toUpperCase()}`)
     const sync = journalMode === 'wal' && synchronous === 'normal' ? 'NORMAL' : 'FULL'
     db.exec(`PRAGMA synchronous = ${sync}; PRAGMA keys.synchronous = ${sync}`)
-    ensurePersistentSchema(db)
-    ensureDocumentKeySchema(db, keysVersion === 1, reset)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (reset) resetDerivedSchema(db, userTables)
+      if (resetKeys) resetDerivedSchema(db, keyTables, 'keys')
+      ensurePersistentSchema(db, contentFingerprint)
+      ensureDocumentKeySchema(db, keysVersion === 1, reset)
+      db.exec('COMMIT')
+    } catch (error: unknown) {
+      db.exec('ROLLBACK')
+      throw error
+    }
     ensureTemporarySchema(db)
     return db
   } catch (error: unknown) {
@@ -149,15 +155,17 @@ function resetDerivedSchema(db: DatabaseSync, userTables: readonly string[], sch
   db.exec(`PRAGMA ${schema}.user_version = 0`)
 }
 
-function ensurePersistentSchema(db: DatabaseSync): void {
+function ensurePersistentSchema(db: DatabaseSync, contentFingerprint: string): void {
   db.exec(`PRAGMA application_id = ${SESSION_QUERY_SQLITE_APPLICATION_ID}`)
   db.exec(`
     CREATE TABLE IF NOT EXISTS search_state (
       singleton         INTEGER PRIMARY KEY CHECK (singleton = 1),
-      global_generation INTEGER NOT NULL
+      global_generation INTEGER NOT NULL,
+      content_fingerprint TEXT NOT NULL
     ) STRICT
   `)
-  db.exec('INSERT OR IGNORE INTO search_state (singleton, global_generation) VALUES (1, 0)')
+  db.prepare('INSERT OR IGNORE INTO search_state (singleton, global_generation, content_fingerprint) VALUES (1, 0, ?)')
+    .run(contentFingerprint)
   db.exec(`
     CREATE TABLE IF NOT EXISTS persisted_sessions (
       id             TEXT PRIMARY KEY,
@@ -188,33 +196,26 @@ function ensurePersistentSchema(db: DatabaseSync): void {
 }
 
 function ensureDocumentKeySchema(db: DatabaseSync, migrate: boolean, reset: boolean): void {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    db.exec(`PRAGMA keys.application_id = ${SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID}`)
-    db.exec(`CREATE TABLE IF NOT EXISTS keys.persisted_doc_keys (
-      doc_rowid INTEGER PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      seq INTEGER NOT NULL
-    ) STRICT`)
-    db.exec('CREATE INDEX IF NOT EXISTS keys.persisted_doc_keys_session ON persisted_doc_keys(session_id)')
-    db.exec(`CREATE TABLE IF NOT EXISTS keys.key_state (
-      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-      main_generation INTEGER,
-      rebuild_generation INTEGER,
-      rebuild_cursor INTEGER
-    ) STRICT`)
-    if (migrate) db.exec(`
-      ALTER TABLE keys.key_state ADD COLUMN rebuild_generation INTEGER;
-      ALTER TABLE keys.key_state ADD COLUMN rebuild_cursor INTEGER;
-    `)
-    db.exec('INSERT OR IGNORE INTO keys.key_state (singleton) VALUES (1)')
-    if (reset) db.exec('UPDATE keys.key_state SET main_generation = NULL, rebuild_generation = NULL, rebuild_cursor = NULL')
-    db.exec(`PRAGMA keys.user_version = ${SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION}`)
-    db.exec('COMMIT')
-  } catch (error: unknown) {
-    db.exec('ROLLBACK')
-    throw error
-  }
+  db.exec(`PRAGMA keys.application_id = ${SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID}`)
+  db.exec(`CREATE TABLE IF NOT EXISTS keys.persisted_doc_keys (
+    doc_rowid INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL
+  ) STRICT`)
+  db.exec('CREATE INDEX IF NOT EXISTS keys.persisted_doc_keys_session ON persisted_doc_keys(session_id)')
+  db.exec(`CREATE TABLE IF NOT EXISTS keys.key_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    main_generation INTEGER,
+    rebuild_generation INTEGER,
+    rebuild_cursor INTEGER
+  ) STRICT`)
+  if (migrate) db.exec(`
+    ALTER TABLE keys.key_state ADD COLUMN rebuild_generation INTEGER;
+    ALTER TABLE keys.key_state ADD COLUMN rebuild_cursor INTEGER;
+  `)
+  db.exec('INSERT OR IGNORE INTO keys.key_state (singleton) VALUES (1)')
+  if (reset) db.exec('UPDATE keys.key_state SET main_generation = NULL, rebuild_generation = NULL, rebuild_cursor = NULL')
+  db.exec(`PRAGMA keys.user_version = ${SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION}`)
 }
 
 // The purge stage has a NULL cursor. The copy stage atomically records the

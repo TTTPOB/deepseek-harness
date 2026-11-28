@@ -4,7 +4,7 @@ import { parseSearchQuery } from '../src/query-syntax.ts'
 import { openSearchDatabase } from '../src/schema.ts'
 
 async function fixture(documents: readonly string[] = []) {
-  const db = await openSearchDatabase(':memory:', 'wal', ':memory:')
+  const db = await openSearchDatabase(':memory:', 'wal', ':memory:', 'fixture')
   const scorer = new SharedBm25(db)
   const compile = (query: string) => parseSearchQuery(query, text => scorer.tokenKey(text))
   const insert = db.prepare('INSERT INTO persisted_docs(text) VALUES(?)')

@@ -12,7 +12,7 @@ import SessionStore, { SessionSeq, SESSION_FORMAT_VERSION, SessionId } from '@de
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQueryEngine, * as queryModule from '@deepseek-ai/dsh-session-query-sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -37,45 +37,41 @@ describe('dsh-session-query-sqlite real Loader path', () => {
     const persistenceRoot = await temporaryPath('canonical')
     const searchPath = await temporaryPath('derived.db')
     const ctx = new Context()
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(SessionStore)
-    const persistence = await ctx.plugin(JsonlSessionPersistence, {
-      root: persistenceRoot,
-      compression: 'none',
-    })
+    try {
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot, compression: 'none' })
 
-    const loader = Object.create(Loader.prototype) as Loader
-    const unwrapped = loader.unwrapExports(queryModule) as Parameters<Context['plugin']>[0]
-    expect(unwrapped).toBe(SqliteSessionQueryEngine)
-    const id = SessionId('loader-path')
-    const writer = await ctx.sessionPersistence.create({ version: SESSION_FORMAT_VERSION, id, createdAt: 10, isSeeded: false })
-    await writer.append([{
-      type: 'user/message',
-      seq: SessionSeq(0),
-      time: 10,
-      data: createUserMessage({
-        content: [{ type: 'text', text: 'real Loader needle' }], source: { kind: 'user' },
-      }),
-      surfaceOp: 'append',
-    }])
-    await writer.close()
-
-    const query = await ctx.plugin(unwrapped, { path: searchPath, openAt: 'first-search' })
-    const request = { query: 'Loader needle' }
-    await expect(ctx.sessionQuery.searchSessions(request)).rejects.toMatchObject({ code: 'SESSION_QUERY_INDEX_WARMING' })
-    for (;;) {
-      try {
-        expect(await ctx.sessionQuery.searchSessions(request))
-          .toMatchObject({ items: [{ header: { id }, persisted: true, live: false }] })
-        break
-      } catch (error: unknown) {
-        if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_INDEX_WARMING') throw error
-        await delay(10)
+      const loader = Object.create(Loader.prototype) as Loader
+      const unwrapped = loader.unwrapExports(queryModule) as Parameters<Context['plugin']>[0]
+      expect(unwrapped).toBe(SqliteSessionQueryEngine)
+      const id = SessionId('loader-path')
+      const snippet = 'real Loader 日本文章的结构'
+      {
+        await using writer = await ctx.sessionPersistence.create({ version: SESSION_FORMAT_VERSION, id, createdAt: 10, isSeeded: false })
+        await writer.append([{
+          type: 'user/message', seq: SessionSeq(0), time: 10, surfaceOp: 'append',
+          data: createUserMessage({ content: [{ type: 'text', text: snippet }], source: { kind: 'user' } }),
+        }])
       }
-    }
-    await expect(ctx.sessionQuery.listSessions())
-      .resolves.toMatchObject([{ header: { id }, persisted: true, live: false }])
-    await query.dispose()
-    await persistence.dispose()
+      await ctx.plugin(unwrapped, { path: searchPath, openAt: 'first-search', warmupWaitMs: 0 })
+      await expect(stat(searchPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      const search = () => ctx.sessionQuery.searchSessions({ query: '日本文章' })
+      await expect(search()).rejects.toMatchObject({ code: 'SESSION_QUERY_INDEX_WARMING' })
+
+      const deadline = performance.now() + 15_000
+      for (;;) {
+        try {
+          expect(await search())
+            .toMatchObject({ items: [{ header: { id }, persisted: true, live: false, bestMatch: { snippet } }] })
+          break
+        } catch (error: unknown) {
+          if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_INDEX_WARMING' || performance.now() >= deadline) throw error
+          await delay(10)
+        }
+      }
+      await expect(ctx.sessionQuery.listSessions())
+        .resolves.toMatchObject([{ header: { id }, persisted: true, live: false }])
+    } finally { await ctx.fiber.dispose() }
   })
 })

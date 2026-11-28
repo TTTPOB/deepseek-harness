@@ -20,6 +20,12 @@ export const FTS_HIGHLIGHT_START = '\uFDD0'
 /** Collision-free marker inserted after an FTS5 match by `highlight()`. */
 export const FTS_HIGHLIGHT_END = '\uFDD1'
 
+/** Version of the shared indexed-text transformation. */
+export const FTS_TEXT_VERSION = 1
+
+const CJK_WORD_SEPARATOR = '\u200B'
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
+
 /** Largest page size whose internal lookahead remains an exact SQLite integer binding. */
 export const SQLITE_MAX_PAGE_LIMIT = Number.MAX_SAFE_INTEGER - 1
 
@@ -228,15 +234,16 @@ export function quoteFtsData(query: string): string {
 }
 
 /**
- * Remove reserved marker collisions before text enters FTS5 or MATCH.
- * @param text - extracted document text or normalized caller query.
- * @returns text with reserved noncharacters mapped to replacement characters.
+ * Separate CJK characters for unicode61 and remove reserved marker collisions.
+ * @param text - extracted document text or one parsed query item.
+ * @returns the text used for both document indexing and phrase matching.
  */
-export function sanitizeFtsText(text: string): string {
+export function prepareFtsText(text: string): string {
   return text
     .replaceAll('\0', '\uFFFD')
     .replaceAll(FTS_HIGHLIGHT_START, '\uFFFD')
     .replaceAll(FTS_HIGHLIGHT_END, '\uFFFD')
+    .replace(CJK_CHAR, `${CJK_WORD_SEPARATOR}$&${CJK_WORD_SEPARATOR}`)
 }
 
 /**
@@ -304,7 +311,7 @@ function normalizeMarkedText(markedText: string): { text: string; matchStart: nu
       matchStart ??= characters.length
       continue
     }
-    if (character === FTS_HIGHLIGHT_END) continue
+    if (character === FTS_HIGHLIGHT_END || character === CJK_WORD_SEPARATOR) continue
     if (/\s/u.test(character)) {
       if (characters.length > 0 && characters.at(-1) !== ' ') characters.push(' ')
     } else {

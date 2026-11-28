@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-rc.5/session-search-continuations/guide.md
 /:
-  en: cbfd6fbd5e9d623a
-  zh: c3711653ef9778a5
+  en: a7d3779e20d27ac6
+  zh: 68d24102b97a7374
 /sqlite-full-text-search:
   en: 3738ceae18b2b5fe
   zh: fc46994fa093acf9
 /sqlite-full-text-search/change:
-  en: f05d70054baf4041
-  zh: 6299fa8aa85634f9
+  en: ee83d5b0007ba4ee
+  zh: 001f53244a9c92ff
 /sqlite-full-text-search/migration:
-  en: 9938fad61b1de4fa
-  zh: 737cb1558a4c9c9f
+  en: 6bd7bb932919a536
+  zh: fa520f4d21356ff2

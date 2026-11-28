@@ -10,7 +10,7 @@ A full-text query used to match one consecutive phrase, so adding a second term 
 
 ## Decision
 
-The [SQLite provider](../../../../packages/session-query/session-query-sqlite/README.md#search-behavior) parses its own query language and emits FTS5 expressions with quoted terms. Space and uppercase `AND` require all terms in one event; uppercase `OR` binds more tightly. Double quotes require contiguous tokens; parentheses group expressions; an attached leading `-` excludes; and a trailing `*` on a bare term matches a prefix. Other punctuation is literal query data and `unicode61` tokenizes it in both documents and query terms. Items without tokens are ignored.
+The [SQLite provider](../../../../packages/session-query/session-query-sqlite/README.md#search-behavior) parses its own query language and emits FTS5 expressions with quoted terms. Space and uppercase `AND` require all terms in one event; uppercase `OR` binds more tightly. Double quotes require contiguous tokens; parentheses group expressions; an attached leading `-` excludes; and a trailing `*` on a bare term matches a prefix. Other punctuation is literal query data and `unicode61` tokenizes it in both documents and query terms. Items without tokens are ignored. The [index content decision](2026-11-29-session-search-index-content.md) owns the shared CJK text transformation and which events are searchable.
 
 Unmatched quotes or parentheses, empty groups, nesting beyond 16 parenthesis levels, missing `OR` operands, and an AND group or OR branch without a positive term are invalid. A query with only exclusions returns `SESSION_QUERY_EXCLUSION_ONLY`: the Web session list retries the complete text as one literal phrase. A query with no searchable tokens returns `SESSION_QUERY_INVALID_QUERY`.
 

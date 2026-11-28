@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-11-29-session-search-index-content.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-11-29-session-search-index-content.md
+/agent-note-session-search-tokenization-and-index-contents:
+  en: f63306fb9f142fc7
+  zh: 69f8426aa3cac9f2
+/agent-note-session-search-tokenization-and-index-contents/problem:
+  en: 03783b7c026cc1fa
+  zh: 81040210ccc83ae2
+/agent-note-session-search-tokenization-and-index-contents/decision:
+  en: e4481c2847a9be02
+  zh: 1670e82740900966
+/agent-note-session-search-tokenization-and-index-contents/alternatives-considered:
+  en: a2a24807caea9a90
+  zh: 3a73a38137b60bd1
+/agent-note-session-search-tokenization-and-index-contents/consequences:
+  en: edbf4727aa942850
+  zh: 1b6d054927ba7807

@@ -4,6 +4,7 @@ import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type { Config as JsonlConfig } from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type { SessionEventSearchDocument, SessionEventSearchPage, SessionQueryErrorCode, SessionSearchHit, SessionSearchPage } from '@deepseek-ai/dsh-session-query'
+import type { IndexContentConfig } from './index-content.ts'
 import type { NormalizedEventRequest, NormalizedSessionRequest } from './query.ts'
 import type { JournalMode, Synchronous } from './schema.ts'
 
@@ -25,13 +26,12 @@ export interface ObservedLiveSession extends ObservedSession {
 }
 
 /** Validated cloneable subset of the plugin configuration. */
-export interface WorkerConfig {
+export interface WorkerConfig extends IndexContentConfig {
   path: string
   keysPath: string
   journalMode: JournalMode
   synchronous: Synchronous
   snippetChars: number
-  maxIndexedSessionBytes: number
 }
 
 /** Worker-side scan and write commands. A binding change invalidates old work. */

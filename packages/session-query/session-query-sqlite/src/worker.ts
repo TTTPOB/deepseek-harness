@@ -7,6 +7,7 @@ import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persis
 import {
   SessionQueryError, assertSessionHeadersCompatible, buildSessionEventSearchDocuments, readColdSessionLog,
 } from '@deepseek-ai/dsh-session-query'
+import { createIndexTextExtractor, indexContentFingerprint } from './index-content.ts'
 import type { Command, Result, WorkerConfig, WorkerRequest, WorkerResponse } from './protocol.ts'
 import { openSearchDatabase, rebuildDocumentKeysBatch } from './schema.ts'
 import { SearchStore } from './store.ts'
@@ -19,7 +20,10 @@ let store: SearchStore | undefined
 let keysReady = false
 let reader: { promise: Promise<SessionPersistence>; dispose(): Promise<void> } | undefined
 let snapshots: readonly SessionPersistenceSnapshot[] = []
-const opening = openSearchDatabase(config.path, config.journalMode, config.keysPath, config.synchronous)
+const extractIndexText = createIndexTextExtractor(config)
+const opening = openSearchDatabase(
+  config.path, config.journalMode, config.keysPath, indexContentFingerprint(config), config.synchronous,
+)
 
 function assertEpoch(expected: number): void {
   if (epoch !== expected) throw new SessionQueryError('session search source was replaced', 'SESSION_QUERY_PERSISTENCE_FAILED')
@@ -89,7 +93,8 @@ async function dispatch(command: Command): Promise<Result[keyof Result]> {
       assertEpoch(command.epoch)
       assertSessionHeadersCompatible(snapshot.header, log.header)
       const { header, inheritedEventCount, events } = log
-      store.writeStored({ header, inheritedEventCount, documents: buildSessionEventSearchDocuments(id, events) }, snapshot.revision)
+      const documents = buildSessionEventSearchDocuments(id, events, extractIndexText)
+      store.writeStored({ header, inheritedEventCount, documents }, snapshot.revision)
       return 'written'
     }
     case 'live': store.writeLive(command.id, command.entry, command.persisted); return undefined

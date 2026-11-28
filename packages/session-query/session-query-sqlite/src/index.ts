@@ -22,6 +22,7 @@ import type {
   SessionEventSearchPage, SessionEventSearchRequest, SessionSearchExecContext,
   SessionSearchHit, SessionSearchPage, SessionSearchRequest,
 } from '@deepseek-ai/dsh-session-query'
+import { createIndexTextExtractor, type IndexContentConfig } from './index-content.ts'
 import type { JournalMode, Synchronous } from './schema.ts'
 import { normalizeEventRequest, normalizeSessionRequest, SQLITE_MAX_PAGE_LIMIT } from './query.ts'
 import { SearchWorker } from './worker-client.ts'
@@ -53,6 +54,11 @@ export const SESSION_QUERY_SQLITE_MAX_LIMIT = 100
 export const SESSION_QUERY_SQLITE_SNIPPET_CHARS = 240
 /** Default largest persisted log artifact, in bytes, that one index build reads. */
 export const SESSION_QUERY_SQLITE_DEFAULT_MAX_INDEXED_SESSION_BYTES = 32 * 1024 * 1024
+
+const DEFAULT_INDEXED_USER_MESSAGE_SOURCE_KINDS = [
+  'user', 'agent-message', 'subagent-settled', 'tool-jobs', 'compact-checkpoint', 'goal', 'user-approval', 'session-reference',
+]
+const DEFAULT_MAX_INDEXED_TOOL_RESULT_CODE_POINTS = 10_000
 
 /** SQLite module/handle opening phase; `never` disables full-text search entirely. */
 export type OpenAt = 'startup' | 'first-search' | 'never'
@@ -105,9 +111,17 @@ export interface Config extends SessionQueryConfig {
    * Defaults to 32 MiB.
    */
   maxIndexedSessionBytes?: number
+  /**
+   * Allowlist for user-message source kinds; unlisted kinds are not indexed.
+   * Defaults to user, agent-message, subagent-settled, tool-jobs,
+   * compact-checkpoint, goal, user-approval, and session-reference.
+   */
+  indexedUserMessageSourceKinds?: string[]
+  /** Largest extracted tool-result text to index, in Unicode code points. Defaults to 10,000. */
+  maxIndexedToolResultCodePoints?: number
 }
 
-interface ResolvedConfig {
+interface ResolvedConfig extends IndexContentConfig {
   path: string
   keysPath: string
   openAt: OpenAt
@@ -123,7 +137,6 @@ interface ResolvedConfig {
   metadataCacheTtlMs: number
   sessionPageSnapshotTtlMs: number
   sessionPageSnapshotCapacity: number
-  maxIndexedSessionBytes: number
 }
 
 const SCAN_BATCH_SIZE = 32
@@ -177,10 +190,14 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       .min(1)
       .max(Number.MAX_SAFE_INTEGER)
       .default(SESSION_QUERY_SQLITE_DEFAULT_MAX_INDEXED_SESSION_BYTES),
+    indexedUserMessageSourceKinds: z.array(z.string()).default(DEFAULT_INDEXED_USER_MESSAGE_SOURCE_KINDS),
+    maxIndexedToolResultCodePoints: z.number()
+      .step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_MAX_INDEXED_TOOL_RESULT_CODE_POINTS),
   })
 
   /** Validated and defaulted backend configuration. */
   readonly config: ResolvedConfig
+  private readonly extractIndexText: ReturnType<typeof createIndexTextExtractor>
 
   private binding: Binding = newBinding(0, true)
   private seenSource = false
@@ -201,6 +218,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   constructor(ctx: Context, config: Config) {
     super(ctx, config = resolveConfig(config))
     this.config = config as ResolvedConfig
+    this.extractIndexText = createIndexTextExtractor(this.config)
     this.optionalPersistenceFiber = ctx.inject(['sessionPersistence'], (childCtx: Context) => {
       const accepted = this.replaceSource(childCtx.sessionPersistence)
       childCtx.effect(() => () => {
@@ -485,7 +503,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       const events = session.snapshotEvents()
       const header = session.header
-      const documents = await buildSessionEventSearchDocumentsBatched(id, events, signal)
+      const documents = await buildSessionEventSearchDocumentsBatched(id, events, signal, this.extractIndexText)
       this.assertBinding(binding)
       await worker.call({ kind: 'live', epoch, id, persisted: snapshot !== undefined,
         entry: { header, inheritedEventCount: session.inheritedEventCount, documents, fingerprint: String(observedEpoch ?? 0) } })
@@ -557,6 +575,8 @@ function resolveConfig(config: Config): ResolvedConfig {
     sessionPageSnapshotCapacity: config.sessionPageSnapshotCapacity ?? 8,
     maxIndexedSessionBytes: config.maxIndexedSessionBytes
       ?? SESSION_QUERY_SQLITE_DEFAULT_MAX_INDEXED_SESSION_BYTES,
+    indexedUserMessageSourceKinds: [...(config.indexedUserMessageSourceKinds ?? DEFAULT_INDEXED_USER_MESSAGE_SOURCE_KINDS)],
+    maxIndexedToolResultCodePoints: config.maxIndexedToolResultCodePoints ?? DEFAULT_MAX_INDEXED_TOOL_RESULT_CODE_POINTS,
   }
   if (typeof resolved.path !== 'string' || resolved.path.trim().length === 0) {
     throw invalidConfig('path must not be blank')
@@ -592,6 +612,9 @@ function resolveConfig(config: Config): ResolvedConfig {
     || resolved.maxIndexedSessionBytes < 1
   ) {
     throw invalidConfig('maxIndexedSessionBytes must be a positive safe integer')
+  }
+  if (!Number.isSafeInteger(resolved.maxIndexedToolResultCodePoints) || resolved.maxIndexedToolResultCodePoints < 0) {
+    throw invalidConfig('maxIndexedToolResultCodePoints must be a non-negative safe integer')
   }
   if (resolved.defaultLimit > resolved.maxLimit) {
     throw invalidConfig('defaultLimit must be less than or equal to maxLimit')

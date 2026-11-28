@@ -62,7 +62,7 @@ pageEvents({ sessionId, afterSeq?, types?, limit, includeText? }) 每页只观�
 
 需要在一个同步回调中组合当前 Session 读取并返回独立拥有的结果时，使用 `captureSession`。Query 通过只读 `SessionCaptureReader` 类型传入原始 Session 及配对的源 observation，再在 `finally` 释放租约。不能 yield、修改或保留 Session、retain observation，或返回借用容器。只读节点时使用 `projectionMode: none`，还需已记录 projection 汇总时使用 `all`。源授权仍由调用方负责；回调错误原样传播。
 
-[采样参考](../../../docs/subsystems/session-query.zh.md#synchronous-session-sampling)说明回调所有权、逐节点解释、空节点以及冷准备的来源截点。cold capture 从不激活 Agent 或写持久存储；首次未命中仍恢复完整日志。
+[`captureSession` 的说明](src/index.ts)定义回调所有权以及冷准备的来源截点。cold capture 从不激活 Agent 或写持久存储；首次未命中仍恢复完整日志。
 
 ### 过滤器
 
@@ -72,7 +72,7 @@ pageEvents({ sessionId, afterSeq?, types?, limit, includeText? }) 每页只观�
 
 ### 全文搜索
 
-`searchSessions({ query, sessionFilters?, eventFilters?, limit?, cursor? })` 按各会话匹配度最高的事件排序。`searchEvents({ query, sessionFilters?, filters?, limit?, cursor? })` 返回单条事件命中，每条携带来自同一索引观察的 `session` 头信息。两种方法都可通过 `sessionFilters: [{ kind: 'id', values: ids }]` 限定会话；省略则搜索全库，不存在的 ID 不产生结果。查询语法和相关性排序由[挂载的提供方](../session-query-sqlite/README.zh.md#search-behavior)实现。
+`searchSessions({ query, sessionFilters?, eventFilters?, limit?, cursor? })` 按各会话匹配度最高的事件排序。`searchEvents({ query, sessionFilters?, filters?, limit?, cursor? })` 返回单条事件命中，每条携带来自同一索引观察的 `session` 头信息。两种方法都可通过 `sessionFilters: [{ kind: 'id', values: ids }]` 限定会话；省略则搜索全库，不存在的 ID 不产生结果。[挂载的提供方](../session-query-sqlite/README.zh.md#search-behavior)定义索引收录范围、查询语法与相关性排序。索引排除规则不影响精确读取或 `filterEvents()`。
 
 ### 配置
 
@@ -124,7 +124,7 @@ pageEvents({ sessionId, afterSeq?, types?, limit, includeText? }) 每页只观�
 | [`src/config.ts`](src/config.ts) | 继承配置与封闭的 `SessionQueryError` 分类体系 |
 | [`src/filters.ts`](src/filters.ts) | 提供方无关谓词与字面文本扫描 |
 | [`src/extraction.ts`](src/extraction.ts) | 按事件类型的第一方语义文本提取 |
-| [`src/documents.ts`](src/documents.ts) | 表层感知的语义文档投影 |
+| [`src/documents.ts`](src/documents.ts) | 感知事件表面的文档投影，提供方可指定文本提取函数 |
 | [`src/tracing.ts`](src/tracing.ts) | 增量规范事件分析与会话血缘追踪 |
 | [`src/sources.ts`](src/sources.ts) | 不可变 header 兼容性检查 |
 | [`src/paging.ts`](src/paging.ts) | 有界元数据快照及分页游标 |

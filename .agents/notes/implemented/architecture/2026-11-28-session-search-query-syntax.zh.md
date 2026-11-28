@@ -10,7 +10,7 @@ Status: implemented
 
 ## 决策
 
-[SQLite 提供方](../../../../packages/session-query/session-query-sqlite/README.zh.md#search-behavior)自行解析查询并生成短语加引号的 FTS5 表达式。空格和大写 `AND` 要求各项都出现在同一个事件中；大写 `OR` 优先级更高。双引号要求词元连续；括号分组；紧贴在项前的 `-` 排除该项；裸词末尾 `*` 匹配前缀。其余标点是字面查询数据，正文和查询项都由 `unicode61` 分词。不含词元的项会被忽略。
+[SQLite 提供方](../../../../packages/session-query/session-query-sqlite/README.zh.md#search-behavior)自行解析查询并生成短语加引号的 FTS5 表达式。空格和大写 `AND` 要求各项都出现在同一个事件中；大写 `OR` 优先级更高。双引号要求词元连续；括号分组；紧贴在项前的 `-` 排除该项；裸词末尾 `*` 匹配前缀。其余标点是字面查询数据，正文和查询项都由 `unicode61` 分词。不含词元的项会被忽略。[索引内容决策](2026-11-29-session-search-index-content.zh.md)记录两侧共用的 CJK 文本转换与哪些事件可搜索。
 
 引号或括号不配对、空括号组、括号嵌套超过 16 层、`OR` 缺操作数、AND 组或 OR 分支缺少正向项都视为无效。整个查询只有排除项时返回 `SESSION_QUERY_EXCLUSION_ONLY`，Web 会话列表会把整段文本作为一个字面短语重搜。没有可搜索词元时返回 `SESSION_QUERY_INVALID_QUERY`。
 

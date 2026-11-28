@@ -32,16 +32,18 @@ export function buildSessionEventRecords(
  * Build first-party semantic documents for one complete raw event log.
  * @param sessionId - session that owns the log.
  * @param events - complete contiguous raw event log.
- * @returns searchable documents in ascending seq order; structural events are omitted.
+ * @param extractText - text to keep for an event, or empty text to omit it; defaults to first-party extraction.
+ * @returns searchable documents in ascending seq order.
  */
 export function buildSessionEventSearchDocuments(
   sessionId: SessionId,
   events: readonly SessionEvent[],
+  extractText: (event: SessionEvent) => string = extractSessionEventText,
 ): SessionEventSearchDocument[] {
   const surfaceBySeq = classifySurface(events)
   const documents: SessionEventSearchDocument[] = []
   for (const event of events) {
-    const text = extractSessionEventText(event)
+    const text = extractText(event)
     if (text.length === 0) continue
     documents.push({
       sessionId,
@@ -60,12 +62,14 @@ export function buildSessionEventSearchDocuments(
  * @param sessionId - session that owns the log.
  * @param events - complete contiguous raw event log.
  * @param signal - service lifecycle cancellation.
+ * @param extractText - text to keep for an event, or empty text to omit it; defaults to first-party extraction.
  * @returns the same documents as the synchronous projection.
  */
 export async function buildSessionEventSearchDocumentsBatched(
   sessionId: SessionId,
   events: readonly SessionEvent[],
   signal: AbortSignal,
+  extractText: (event: SessionEvent) => string = extractSessionEventText,
 ): Promise<SessionEventSearchDocument[]> {
   const fold = new SurfaceFoldAccumulator(currentSessionMessageProjections)
   const surfaceBySeq = new Map<SessionSeq, SessionEventSurface>()
@@ -92,7 +96,7 @@ export async function buildSessionEventSearchDocumentsBatched(
   const documents: SessionEventSearchDocument[] = []
   for (let offset = 0; offset < events.length; offset += batch) {
     for (const event of events.slice(offset, offset + batch)) {
-      const text = extractSessionEventText(event)
+      const text = extractText(event)
       if (text.length !== 0) documents.push({
         sessionId, seq: event.seq, type: event.type, time: event.time,
         surface: surfaceBySeq.get(event.seq) ?? 'log-only', text,

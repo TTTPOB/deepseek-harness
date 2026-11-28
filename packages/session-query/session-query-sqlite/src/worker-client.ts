@@ -40,6 +40,7 @@ export class SearchWorker {
   }
 
   /**
+   * Send a command to the worker and wait for its correlated response.
    * @param command - detached worker instruction.
    * @returns the result paired with its command.
    */

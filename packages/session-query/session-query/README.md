@@ -62,7 +62,7 @@ Complete listings, non-exact-id filters, and session traces share a persisted-he
 
 Use `captureSession` for an independently owned result that combines current Session reads in one synchronous callback. Query passes the original Session through the readonly `SessionCaptureReader` type, paired with its source observation, then releases the lease in `finally`. Do not yield, mutate or retain the Session, retain the observation, or return borrowed containers. Use `projectionMode: none` for node-only reads and `all` when recorded projection summaries are also needed. Source authorization remains with the caller; callback errors propagate unchanged.
 
-The [sampling reference](../../../docs/subsystems/session-query.md#synchronous-session-sampling) explains callback ownership, per-node interpretation, empty nodes, and cold preparation cuts. Cold capture never activates an Agent or writes persistence; first misses still restore the complete log.
+The [`captureSession` contract](src/index.ts) defines callback ownership and cold preparation cuts. Cold capture never activates an Agent or writes persistence; first misses still restore the complete log.
 
 ### Filters
 
@@ -72,7 +72,7 @@ The text clause is a literal, case-insensitive, whitespace-flexible scan of extr
 
 ### Full-text search
 
-`searchSessions({ query, sessionFilters?, eventFilters?, limit?, cursor? })` ranks sessions by their strongest matching event. `searchEvents({ query, sessionFilters?, filters?, limit?, cursor? })` ranks individual events; each hit includes its `session` header from the same indexed observation. To restrict either search to specific sessions, pass `sessionFilters: [{ kind: 'id', values: ids }]`; omit it to search the whole corpus. Missing ids produce no hits. The [mounted provider](../session-query-sqlite/README.md#search-behavior) defines query syntax and relevance scoring.
+`searchSessions({ query, sessionFilters?, eventFilters?, limit?, cursor? })` ranks sessions by their strongest matching event. `searchEvents({ query, sessionFilters?, filters?, limit?, cursor? })` ranks individual events; each hit includes its `session` header from the same indexed observation. To restrict either search to specific sessions, pass `sessionFilters: [{ kind: 'id', values: ids }]`; omit it to search the whole corpus. Missing ids produce no hits. The [mounted provider](../session-query-sqlite/README.md#search-behavior) defines which events enter its index, query syntax, and relevance scoring. Its index exclusions do not affect exact reads or `filterEvents()`.
 
 ### Configuration
 
@@ -124,7 +124,7 @@ The decision history lives in the [unified service decision](../../../.agents/no
 | [`src/config.ts`](src/config.ts) | Inherited config and the closed `SessionQueryError` taxonomy |
 | [`src/filters.ts`](src/filters.ts) | Provider-independent predicates and the literal text scan |
 | [`src/extraction.ts`](src/extraction.ts) | First-party semantic text extraction per event type |
-| [`src/documents.ts`](src/documents.ts) | Surface-aware semantic document projection |
+| [`src/documents.ts`](src/documents.ts) | Surface-aware document projection with an optional provider text extractor |
 | [`src/tracing.ts`](src/tracing.ts) | Incremental canonical event analysis and session-lineage tracing |
 | [`src/sources.ts`](src/sources.ts) | Immutable-header compatibility check |
 | [`src/paging.ts`](src/paging.ts) | Bounded metadata snapshots and continuation cursors |

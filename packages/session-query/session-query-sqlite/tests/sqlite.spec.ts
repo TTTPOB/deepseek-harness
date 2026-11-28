@@ -1,4 +1,4 @@
-import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, type Fiber } from '@deepseek-ai/cordis'
@@ -205,6 +205,15 @@ class TestPersistence extends SessionPersistence {
   }
 }
 
+function toolResult(seq: number, text: string, callId = ToolCallId(`result-${seq}`)): SessionEvent<'tool/result'> {
+  return {
+    type: 'tool/result', seq: SessionSeq(seq), time: seq, surfaceOp: 'append',
+    data: { turn: 1, step: 1, message: createToolResultMessage({
+      callId, content: [{ type: 'text', text }], isError: false,
+    }) },
+  }
+}
+
 async function liveContext(config: ConstructorParameters<typeof SqliteSessionQueryEngine>[1] = { path: ':memory:' }): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
@@ -392,7 +401,9 @@ describe('SQLite session search', () => {
   })
 
   it('searches all surfaces by default and applies metadata before ranking', async () => {
-    const ctx = await liveContext({ path: ':memory:', defaultLimit: 10, maxLimit: 20 })
+    const ctx = await liveContext({
+      path: ':memory:', defaultLimit: 10, maxLimit: 20, indexedUserMessageSourceKinds: ['user', 'test'],
+    })
     const parent = SessionId('parent')
     const events: SessionEvent[] = [
       { type: 'user/message', seq: SessionSeq(0), time: 10, data: createUserMessage({
@@ -2011,6 +2022,119 @@ describe('SQLite dirty reconciliation', () => {
     await reader.close()
     open.mockRestore()
     await persistence.dispose()
+  })
+})
+
+describe('SQLite index content', () => {
+  it('matches adjacent CJK characters and mixed scripts in live and stored documents', async () => {
+    const body = '导言：日本文章的结构。prefix日本language，振り返るカタカナと한국어문장。𠮷野家。'
+    const live = SessionId('live-cjk')
+    const stored = header('stored-cjk')
+    TestPersistence.reset([{ meta: stored, events: messageEvents(body) }])
+    const ctx = await liveContext()
+    const persistence = await ctx.plugin(TestPersistence)
+    try {
+      ctx.sessions.create(live, { seed: messageEvents(body) })
+      for (const query of ['本文章', '"日本文章"', '日本 结构', 'prefix日本language', 'り返るカタ', '국어문', '的', '𠮷野']) {
+        const page = await searchEvents(ctx, { query })
+        expect(page.items.map(item => item.sessionId).sort(), query).toEqual([live, stored.id])
+        for (const item of page.items) expect(item.snippet, query).toBe(body)
+      }
+      for (const query of ['"文章 结构"', '日本结构', '카나']) {
+        await expect(searchEvents(ctx, { query })).resolves.toEqual({ items: [] })
+      }
+    } finally {
+      await (ctx.sessionQuery as SqliteSessionQueryEngine).close()
+      await persistence.dispose()
+    }
+  })
+
+  it.each(['live', 'JSONL'] as const)('filters %s search without hiding original events', async (source) => {
+    const exact = 'bounded 🚀🚀'
+    const oversized = 'omitted 🚀🚀!'
+    const meta = header('content-rules')
+    const small = { id: ToolCallId('small'), name: 'examine', arguments: '{"key":"duplicatecandidate"}' }
+    const large = { id: ToolCallId('large'), name: 'examine', arguments: '{}' }
+    const coordinates = { turn: 1, step: 1 }
+    const userEvent = (seq: number, text: string, source: SessionEvent<'user/message'>['data']['source']): SessionEvent => ({
+      type: 'user/message', seq: SessionSeq(seq), time: seq, surfaceOp: 'append',
+      data: createUserMessage({ source, content: [{ type: 'text', text }] }),
+    })
+    const events: SessionEvent[] = [
+      userEvent(0, 'humaninput', { kind: 'user' }),
+      userEvent(1, 'jobcompletion', { kind: 'tool-jobs', form: 'notice', summary: 'Job finished' }),
+      userEvent(2, 'systemreminder', { kind: 'runtime-context' }),
+      userEvent(3, 'thirdpartykind', { kind: 'test' }),
+      { type: 'turn/start', seq: SessionSeq(4), time: 4, data: { turn: 1 } },
+      { type: 'step/start', seq: SessionSeq(5), time: 5, data: coordinates },
+      { type: 'assistant/message', seq: SessionSeq(6), time: 6, surfaceOp: 'append', data: {
+        ...coordinates, stream: [], message: createAssistantMessage({ source: { provider: 'mock', model: 'mock' },
+          content: [{ type: 'tool-call', ...small }, { type: 'tool-call', ...large }],
+        }),
+      } },
+      { type: 'tool/call', seq: SessionSeq(7), time: 7,
+        data: { ...coordinates, callId: small.id, name: small.name, arguments: small.arguments } },
+      toolResult(8, '  ' + exact + '\n', small.id),
+      { type: 'tool/call', seq: SessionSeq(9), time: 9,
+        data: { ...coordinates, callId: large.id, name: large.name, arguments: large.arguments } },
+      toolResult(10, oversized, large.id),
+      { type: 'step/end', seq: SessionSeq(11), time: 11, data: coordinates },
+      { type: 'turn/end', seq: SessionSeq(12), time: 12, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    const config = new SqliteSessionQueryEngine.Config({ path: ':memory:', maxIndexedToolResultCodePoints: [...exact].length })
+    const ctx = await liveContext(config)
+    const persistence = source === 'JSONL' ? await ctx.plugin(JsonlSessionPersistence, {
+      root: await temporaryPath('sessions'), compression: 'none',
+    }) : undefined
+    try {
+      if (persistence === undefined) ctx.sessions.create(meta.id, { seed: events })
+      else {
+        await using writer = await ctx.sessionPersistence.create(meta)
+        await writer.append(events)
+      }
+      const match = (query: string) => searchEvents(ctx, { query, sessionFilters: sessionIds(meta.id) })
+      for (const query of ['humaninput', 'jobcompletion', 'bounded']) {
+        await expect(match(query)).resolves.toMatchObject({ items: [{ sessionId: meta.id, snippet: expect.stringContaining(query) }] })
+      }
+      await expect(match('duplicatecandidate')).resolves.toMatchObject({ items: [{ type: 'assistant/message' }] })
+      for (const query of ['systemreminder', 'thirdpartykind', 'omitted']) {
+        await expect(match(query)).resolves.toEqual({ items: [] })
+      }
+      using observation = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+      expect(observation.readEvents(SessionLogOffset(0), SessionLogOffset(events.length))).toEqual(events)
+    } finally {
+      await (ctx.sessionQuery as SqliteSessionQueryEngine).close()
+      await persistence?.dispose()
+    }
+  })
+
+  it('reuses revisions for equivalent content policy and rebuilds on allowlist or result limit changes', async () => {
+    const path = await temporaryPath()
+    const stored = header('content-fingerprint')
+    const title = 'storytoken'
+    const output = 'resulttoken'
+    TestPersistence.reset([{ meta: stored, events: [...messageEvents(title), toolResult(1, output)] }])
+    const run = async (settings: Omit<ConstructorParameters<typeof SqliteSessionQueryEngine>[1], 'path'>) => {
+      const ctx = await liveContext(new SqliteSessionQueryEngine.Config({ path, ...settings }))
+      const persistence = await ctx.plugin(TestPersistence)
+      try {
+        const hits = await searchEvents(ctx, { query: title + ' OR ' + output })
+        return hits.items.map(item => item.snippet).sort()
+      } finally {
+        await (ctx.sessionQuery as SqliteSessionQueryEngine).close()
+        await persistence.dispose()
+      }
+    }
+    const initial = { indexedUserMessageSourceKinds: ['user', 'test'], maxIndexedToolResultCodePoints: output.length }
+    expect(await run(initial)).toEqual([output, title])
+    expect(TestPersistence.reads.get(stored.id)).toBe(1)
+    expect(await run({ ...initial, indexedUserMessageSourceKinds: ['test', 'user', 'test'], snippetChars: 72 }))
+      .toEqual([output, title])
+    expect(TestPersistence.reads.get(stored.id)).toBe(1)
+    const shorterResults = { ...initial, maxIndexedToolResultCodePoints: output.length - 1 }
+    expect(await run(shorterResults)).toEqual([title])
+    expect(await run({ ...shorterResults, indexedUserMessageSourceKinds: [] })).toEqual([])
+    expect(TestPersistence.reads.get(stored.id)).toBe(3)
   })
 })
 

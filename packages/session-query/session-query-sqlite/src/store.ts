@@ -16,7 +16,7 @@ import { parseSearchQuery } from './query-syntax.ts'
 import {
   type NormalizedEventRequest, type NormalizedSessionRequest, FTS_HIGHLIGHT_END, FTS_HIGHLIGHT_START,
   assertFts5OuterPredicateCount, assertPortableBindingCount, buildEventWhere, buildSessionWhere,
-  makeSnippet, requestFingerprint, sanitizeFtsText,
+  makeSnippet, requestFingerprint, prepareFtsText,
 } from './query.ts'
 
 interface SessionHeaderRow {
@@ -63,6 +63,7 @@ export class SearchStore {
   }
 
   /**
+   * Check whether this revision can be reused without reading the log.
    * @param id - stored session identity.
    * @param revision - revision reported by the mounted backend.
    * @param reuseDisk - whether revisions from previous process runs can be reused.
@@ -75,6 +76,7 @@ export class SearchStore {
   }
 
   /**
+   * Page persisted index identities for reconciliation against storage.
    * @param after - exclusive id checkpoint, or the initial empty lower bound.
    * @param limit - maximum number of indexed ids to return.
    * @returns indexed identities in ascending id order.
@@ -124,6 +126,7 @@ export class SearchStore {
   }
 
   /**
+   * Return the strongest matching event per session from the selected corpus.
    * @param request - normalized across-session search request.
    * @param persisted - whether to include stored history.
    * @returns one ranked page and a request-bound continuation over the current corpus.
@@ -136,6 +139,7 @@ export class SearchStore {
   }
 
   /**
+   * Rank individual matches, including the session header of each hit.
    * @param request - normalized event search request.
    * @param persisted - whether to include stored history.
    * @returns one ranked event page over the current corpus.
@@ -247,20 +251,20 @@ export class SearchStore {
     const insertKey = db.prepare(`INSERT INTO ${keys} (doc_rowid, session_id, seq) VALUES (?, ?, ?)`)
     const removeKey = db.prepare(`DELETE FROM ${keys} WHERE doc_rowid = ?`)
     for (const document of entry.documents) {
-      const text = sanitizeFtsText(document.text)
+      const text = prepareFtsText(document.text)
       const row = existing.get(document.seq)
       existing.delete(document.seq)
       let rowid: number
       if (row === undefined) {
         const inserted = insert.run(text, document.sessionId, document.seq, document.type,
-          document.time, document.surface, Array.from(text).length)
+          document.time, document.surface, Array.from(document.text).length)
         rowid = Number(inserted.lastInsertRowid)
         insertKey.run(rowid, document.sessionId, document.seq)
       } else {
         rowid = row.rowid
         if (row.text !== text || row.type !== document.type
           || row.time !== document.time || row.surface !== document.surface) {
-          update.run(text, document.type, document.time, document.surface, Array.from(text).length, rowid)
+          update.run(text, document.type, document.time, document.surface, Array.from(document.text).length, rowid)
         }
       }
       if (source === 'live' && (row === undefined || row.text !== text)) {

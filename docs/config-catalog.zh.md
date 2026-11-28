@@ -3310,7 +3310,7 @@ export interface Config {
 
 - `inject`: `sessions`
 - `refs`: [`SessionQueryConfig`](../packages/session-query/session-query/src/index.ts)
-- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:61`](../packages/session-query/session-query-sqlite/src/index.ts)
+- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:67`](../packages/session-query/session-query-sqlite/src/index.ts)
 
 ```ts config-catalog
 /** Combined session-query configuration backed by SQLite full-text search. */
@@ -3361,6 +3361,14 @@ export interface Config extends SessionQueryConfig {
    * Defaults to 32 MiB.
    */
   maxIndexedSessionBytes?: number
+  /**
+   * Allowlist for user-message source kinds; unlisted kinds are not indexed.
+   * Defaults to user, agent-message, subagent-settled, tool-jobs,
+   * compact-checkpoint, goal, user-approval, and session-reference.
+   */
+  indexedUserMessageSourceKinds?: string[]
+  /** Largest extracted tool-result text to index, in Unicode code points. Defaults to 10,000. */
+  maxIndexedToolResultCodePoints?: number
 }
 
 /** SQLite module/handle opening phase; `never` disables full-text search entirely. */

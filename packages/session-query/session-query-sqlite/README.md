@@ -58,6 +58,8 @@ Choose it when you want full-text recall over prior sessions with ranking and pa
 | `sessionPageSnapshotTtlMs` | `60000` | Inherited listing snapshot lifetime in milliseconds |
 | `sessionPageSnapshotCapacity` | `8` | Inherited listing snapshot capacity |
 | `maxIndexedSessionBytes` | `33554432` | Largest persisted log artifact, in bytes, read into the index; a larger session stays out of search and is reported through `ctx.logger.warn` |
+| `indexedUserMessageSourceKinds` | `user`, `agent-message`, `subagent-settled`, `tool-jobs`, `compact-checkpoint`, `goal`, `user-approval`, `session-reference` | Exact `source.kind` allowlist; an empty list excludes all user-role events |
+| `maxIndexedToolResultCodePoints` | `10000` | Inclusive limit on the extracted result text in Unicode code points; `0` excludes all non-empty tool results |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-session-query-sqlite) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -66,7 +68,9 @@ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-a
 
 With `openAt: startup`, activation starts background warmup. With `openAt: first-search`, the first request starts it. Corpus-wide search waits up to `warmupWaitMs`; if the index is not ready, it returns retryable `SESSION_QUERY_INDEX_WARMING`. Once document keys are ready, `searchEvents` with an `id` filter can refresh and search the selected sessions without waiting for corpus warmup. Aborting a request cancels only its own wait.
 
-`searchSessions` groups hits by each session's strongest matching event; `searchEvents` returns individual hits with the `session` header from the same indexed observation. Both accept `sessionFilters: [{ kind: 'id', values: ids }]`; omit session filters to search the whole corpus. Missing ids produce no hits. Metadata filters narrow results before ranking, and all `current`, `shadowed`, and `log-only` events are searchable by default.
+`searchSessions` groups hits by each session's strongest matching event; `searchEvents` returns individual hits with the `session` header from the same indexed observation. Both accept `sessionFilters: [{ kind: 'id', values: ids }]`; omit session filters to search the whole corpus. Missing ids produce no hits. Metadata filters narrow results before ranking. Search includes indexed events on all three surfaces (`current`, `shadowed`, and `log-only`) unless a surface filter narrows it.
+
+The index omits `tool/call` dispatch events; the assistant's tool-call blocks remain searchable. A `user/message` is eligible only when its `source.kind` is listed in `indexedUserMessageSourceKinds`. A `tool/result` is omitted entirely when its extracted text exceeds `maxIndexedToolResultCodePoints`. These rules apply to live and persisted events without changing the log.
 
 #### Query syntax
 
@@ -84,7 +88,7 @@ Ranking uses a common historical BM25 background. Single-phrase ranking divides 
 
 Each opaque v3 cursor binds the normalized search request. Start the search again if a cursor was issued under older search semantics. A continuation ranks the current corpus and starts at the position recorded in the cursor. Corpus changes between pages can cause duplicate or skipped results.
 
-The `unicode61` tokenizer matches tokens and phrases, not arbitrary substrings: `AI` does not match the token `BRAID`. Use `ctx.sessionQuery.filterEvents()` with a `text` clause when a literal whitespace-flexible substring scan is required.
+Han, Hiragana, Katakana, and Hangul characters are individual tokens: both `日本文章` and `"日本文章"` match the adjacent tokens in `日本文章的结构`. A query item can span scripts, such as `prefix日本suffix`. Other text still uses `unicode61` word boundaries: `AI` does not match the token `BRAID`. Use `ctx.sessionQuery.filterEvents()` with a `text` clause for a literal whitespace-flexible substring scan.
 
 ### When to defer or disable search
 
@@ -134,7 +138,7 @@ Public `bm25` scores at text-column weights 1 and 2 recover the phrase IDF and t
 
 ### Schema ownership
 
-The database carries an application id and schema version 8. Opening refuses a file owned by another application or a canonical database, rejects unknown user tables, and only a recognized incompatible derived schema resets in place — so an unrelated or session-persistence database is never touched. On POSIX filesystems, missing directories and database files are created owner-only (`0700` and `0600` before the process umask). Exactly one service in one process owns a derived-index path; generations and TEMP shadow state are connection-owned.
+The database carries an application id, a schema version, and a content fingerprint. A recognized derived index resets in place if its version or fingerprint differs; rebuilding in place does not guarantee a smaller file. The fingerprint includes the effective allowlist, tool-result limit, persisted-session size limit, and indexed-text transformation version. Opening refuses a file owned by another application, a canonical database, or a database with unknown user tables. On POSIX filesystems, missing directories and database files are created owner-only (`0700` and `0600` before the process umask). Exactly one service in one process owns a derived-index path; generations and TEMP shadow state are connection-owned.
 
 The attached document-key sidecar upgrades schema 1 in place and preserves the main schema and path. A generation mismatch starts or resumes a bounded rebuild from the main FTS table without reading session logs. Each committed batch checkpoints progress, and queries never use partially rebuilt keys.
 
@@ -158,7 +162,7 @@ Read these pages when the package-level contract is not enough. They move from t
 <a id="model-experience"></a>
 ## Model Experience
 
-None, as the backend returns ranked hits to its callers without registering model-visible context.
+This package registers no model-visible context. Search tools that call this backend receive only indexed events, so their results can omit events still available to an explicit read.
 
 #### KV Cache effect
 
@@ -173,7 +177,8 @@ These limits define when this package is a poor fit or needs special operational
 
 - **No caller authorization** — this is a trusted context-wide service; a model tool or UI must enforce its own access policy.
 - **Synchronous worker queries** — a large MATCH can queue other work on the index worker, but does not block the Host event loop.
-- **Token recall, not arbitrary substrings** — the `unicode61` tokenizer does not match substrings inside a larger token; use `filterEvents()` for literal scans.
+- **Search is not an exhaustive log read** — excluded events cannot match. Use `observeSession()` and its `readEvents()` method for the original events.
+- **Token recall, not arbitrary substrings** — beyond the CJK character splitting described above, `unicode61` does not match substrings inside a token; use `filterEvents()` for literal scans.
 - **AND operates within one event** — terms spread across different events in one session do not form a match.
 - **Single-owner derived index** — one service in one process must own each index path; external writers and multi-process sharing are unsupported.
 - **External file changes are not discovered in real time** — another process editing persisted files emits no local lifecycle notification; restart the query service or replace the persistence service to rescan metadata on the first search.

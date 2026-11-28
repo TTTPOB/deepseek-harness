@@ -1,7 +1,7 @@
 /** Parse the search language without passing caller syntax to FTS5. */
 
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
-import { quoteFtsData, sanitizeFtsText } from './query.ts'
+import { quoteFtsData, prepareFtsText } from './query.ts'
 
 // Keeps the compiled query within FTS5's parser stack, even with mixed operators.
 const MAX_GROUP_DEPTH = 16
@@ -131,7 +131,7 @@ class Parser {
     }
     if (token?.kind !== 'word' && token?.kind !== 'phrase') invalid('requires an operand on both sides of OR')
     const prefix = token.kind === 'word' && token.text.endsWith('*')
-    const text = sanitizeFtsText(prefix ? token.text.slice(0, -1) : token.text)
+    const text = prepareFtsText(prefix ? token.text.slice(0, -1) : token.text)
     const key = this.tokenKey(text)
     if (key === undefined) return undefined
     return {
