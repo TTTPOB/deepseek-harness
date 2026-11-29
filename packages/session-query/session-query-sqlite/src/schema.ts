@@ -118,9 +118,11 @@ export async function openSearchDatabase(
     // Both files are disposable derived state owned by this worker. Replacing
     // them releases the old pages; DROP TABLE would leave the file at full size.
     // Sidecar keys address main rowids, so a main reset also replaces the sidecar.
+    // Closing this only connection checkpoints and removes any WAL companions,
+    // so only the two validated files are deleted.
     db.close()
-    await removeDatabaseFiles(keys)
-    if (reset) await removeDatabaseFiles(actual)
+    await removeDatabaseFile(keys)
+    if (reset) await removeDatabaseFile(actual)
     return openSearchDatabase(path, journalMode, keysPath, contentFingerprint, synchronous)
   }
   try {
@@ -163,10 +165,8 @@ function assertDerivedUserTables(path: string, userTables: readonly string[]): v
   }
 }
 
-/** Delete one database file with its WAL, shared-memory, and rollback-journal companions. */
-async function removeDatabaseFiles(path: string): Promise<void> {
-  if (path === ':memory:') return
-  for (const suffix of ['', '-wal', '-shm', '-journal']) await rm(path + suffix, { force: true })
+async function removeDatabaseFile(path: string): Promise<void> {
+  if (path !== ':memory:') await rm(path)
 }
 
 function ensurePersistentSchema(db: DatabaseSync, contentFingerprint: string): void {
