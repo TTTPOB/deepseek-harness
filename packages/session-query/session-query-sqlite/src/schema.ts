@@ -1,16 +1,16 @@
 /** SQLite schema for the disposable session full-text read model. */
 
 import type { DatabaseSync } from 'node:sqlite'
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-/** Current derived-index schema version. Incompatible versions reset in place. */
+/** Current derived-index schema version. Incompatible versions recreate the index files. */
 export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 9
 
 /** SQLite application id protecting unrelated databases from derived resets. */
 export const SESSION_QUERY_SQLITE_APPLICATION_ID = 0x44534851
 
-/** Current document-key sidecar schema version. Incompatible versions rebuild in place. */
+/** Current document-key sidecar schema version. Version 1 upgrades in place; other versions recreate the sidecar file. */
 export const SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION = 2
 
 /** SQLite application id of the document-key sidecar, distinct from the main index. */
@@ -55,7 +55,7 @@ async function createDatabaseFile(path: string): Promise<void> {
  * @param path - dedicated derived-index path or `:memory:`; missing filesystem paths are created owner-only.
  * @param journalMode - validated SQLite journal mode.
  * @param keysPath - dedicated document-key sidecar path or `:memory:`; must differ from `path`.
- * @param contentFingerprint - resolved document policy digest; a mismatch resets the derived schemas.
+ * @param contentFingerprint - resolved document policy digest; a mismatch recreates both index files.
  * @param synchronous - validated synchronization mode; non-WAL modes always use FULL.
  * @returns initialized database handle owned by the search worker.
  */
@@ -74,6 +74,9 @@ export async function openSearchDatabase(
   }
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(actual)
+  let reset: boolean
+  let resetKeys: boolean
+  let keysVersion: number
   try {
     const { application_id: applicationId } = db.prepare('PRAGMA application_id').get() as { application_id: number }
     const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
@@ -86,13 +89,13 @@ export async function openSearchDatabase(
     }
     const derived = applicationId === SESSION_QUERY_SQLITE_APPLICATION_ID
     if (derived) assertDerivedUserTables(actual, userTables)
-    const reset = derived && (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION || db.prepare(
+    reset = derived && (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION || db.prepare(
       'SELECT content_fingerprint FROM search_state WHERE singleton = 1',
     ).get()?.content_fingerprint !== contentFingerprint)
     db.prepare('ATTACH DATABASE ? AS keys').run(keys)
     const keyTables = listUserTables(db, 'keys')
     const { application_id: keysApplicationId } = db.prepare('PRAGMA keys.application_id').get() as { application_id: number }
-    const { user_version: keysVersion } = db.prepare('PRAGMA keys.user_version').get() as { user_version: number }
+    keysVersion = (db.prepare('PRAGMA keys.user_version').get() as { user_version: number }).user_version
     if (keysApplicationId !== 0 && keysApplicationId !== SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID) {
       throw new Error(`session-search document-key database at "${keys}" belongs to another application`)
     }
@@ -105,8 +108,22 @@ export async function openSearchDatabase(
         throw new Error(`session-search document-key database at "${keys}" has unrecognized user tables: ${unknownTables.join(', ')}`)
       }
     }
-    const resetKeys = keysApplicationId === SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID
+    resetKeys = keysApplicationId === SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID
       && keysVersion !== 1 && keysVersion !== SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION
+  } catch (error: unknown) {
+    db.close()
+    throw error
+  }
+  if (reset || resetKeys) {
+    // Both files are disposable derived state owned by this worker. Replacing
+    // them releases the old pages; DROP TABLE would leave the file at full size.
+    // Sidecar keys address main rowids, so a main reset also replaces the sidecar.
+    db.close()
+    await removeDatabaseFiles(keys)
+    if (reset) await removeDatabaseFiles(actual)
+    return openSearchDatabase(path, journalMode, keysPath, contentFingerprint, synchronous)
+  }
+  try {
     // Apply mutating pragmas only after refusing foreign or canonical files.
     // journalMode is a validated closed union, not caller-controlled SQL.
     db.exec(`PRAGMA journal_mode = ${journalMode.toUpperCase()}`)
@@ -115,10 +132,8 @@ export async function openSearchDatabase(
     db.exec(`PRAGMA synchronous = ${sync}; PRAGMA keys.synchronous = ${sync}`)
     db.exec('BEGIN IMMEDIATE')
     try {
-      if (reset) resetDerivedSchema(db, userTables)
-      if (resetKeys) resetDerivedSchema(db, keyTables, 'keys')
       ensurePersistentSchema(db, contentFingerprint)
-      ensureDocumentKeySchema(db, keysVersion === 1, reset)
+      ensureDocumentKeySchema(db, keysVersion === 1)
       db.exec('COMMIT')
     } catch (error: unknown) {
       db.exec('ROLLBACK')
@@ -148,11 +163,10 @@ function assertDerivedUserTables(path: string, userTables: readonly string[]): v
   }
 }
 
-function resetDerivedSchema(db: DatabaseSync, userTables: readonly string[], schema: 'main' | 'keys' = 'main'): void {
-  for (const name of userTables) {
-    db.exec(`DROP TABLE IF EXISTS ${schema}.${quoteIdentifier(name)}`)
-  }
-  db.exec(`PRAGMA ${schema}.user_version = 0`)
+/** Delete one database file with its WAL, shared-memory, and rollback-journal companions. */
+async function removeDatabaseFiles(path: string): Promise<void> {
+  if (path === ':memory:') return
+  for (const suffix of ['', '-wal', '-shm', '-journal']) await rm(path + suffix, { force: true })
 }
 
 function ensurePersistentSchema(db: DatabaseSync, contentFingerprint: string): void {
@@ -195,7 +209,7 @@ function ensurePersistentSchema(db: DatabaseSync, contentFingerprint: string): v
   db.exec(`PRAGMA user_version = ${SESSION_QUERY_SQLITE_SCHEMA_VERSION}`)
 }
 
-function ensureDocumentKeySchema(db: DatabaseSync, migrate: boolean, reset: boolean): void {
+function ensureDocumentKeySchema(db: DatabaseSync, migrate: boolean): void {
   db.exec(`PRAGMA keys.application_id = ${SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID}`)
   db.exec(`CREATE TABLE IF NOT EXISTS keys.persisted_doc_keys (
     doc_rowid INTEGER PRIMARY KEY,
@@ -214,7 +228,6 @@ function ensureDocumentKeySchema(db: DatabaseSync, migrate: boolean, reset: bool
     ALTER TABLE keys.key_state ADD COLUMN rebuild_cursor INTEGER;
   `)
   db.exec('INSERT OR IGNORE INTO keys.key_state (singleton) VALUES (1)')
-  if (reset) db.exec('UPDATE keys.key_state SET main_generation = NULL, rebuild_generation = NULL, rebuild_cursor = NULL')
   db.exec(`PRAGMA keys.user_version = ${SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION}`)
 }
 
@@ -314,8 +327,4 @@ function ensureTemporarySchema(db: DatabaseSync): void {
       tokenize = 'unicode61'
     )
   `)
-}
-
-function quoteIdentifier(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`
 }

@@ -126,7 +126,7 @@ The design history lives in the [SQLite FTS5 session search note](../../../.agen
 | [`src/query.ts`](src/query.ts) | Request normalization, parameterized predicates, snippets, predicate and binding budgets |
 | [`src/query-syntax.ts`](src/query-syntax.ts) | Lexer, query tree, FTS expressions, and distinct positive phrases |
 | [`src/bm25.ts`](src/bm25.ts) | Connection-local token probe and historical BM25 calibration |
-| [`src/schema.ts`](src/schema.ts) | Database schema, application-id ownership, in-place reset, owner-only file creation |
+| [`src/schema.ts`](src/schema.ts) | Database schema, application-id ownership, index file recreation, owner-only file creation |
 
 ### Index lifecycle
 
@@ -138,9 +138,9 @@ Public `bm25` scores at text-column weights 1 and 2 recover the phrase IDF and t
 
 ### Schema ownership
 
-The database carries an application id, a schema version, and a content fingerprint. A recognized derived index resets in place if its version or fingerprint differs; rebuilding in place does not guarantee a smaller file. The fingerprint includes the effective allowlist, tool-result limit, persisted-session size limit, and indexed-text transformation version. Opening refuses a file owned by another application, a canonical database, or a database with unknown user tables. On POSIX filesystems, missing directories and database files are created owner-only (`0700` and `0600` before the process umask). Exactly one service in one process owns a derived-index path; generations and TEMP shadow state are connection-owned.
+The database carries an application id, a schema version, and a content fingerprint. If a recognized derived index has a different version or fingerprint, opening deletes the main and sidecar files with their WAL, shared-memory, and journal files and creates them empty, so the disk space is released immediately and the recreated files are owner-only. The fingerprint includes the effective allowlist, tool-result limit, persisted-session size limit, and indexed-text transformation version. Opening refuses a file owned by another application, a canonical database, or a database with unknown user tables. On POSIX filesystems, missing directories and database files are created owner-only (`0700` and `0600` before the process umask). Exactly one service in one process owns a derived-index path; generations and TEMP shadow state are connection-owned.
 
-The attached document-key sidecar upgrades schema 1 in place and preserves the main schema and path. A generation mismatch starts or resumes a bounded rebuild from the main FTS table without reading session logs. Each committed batch checkpoints progress, and queries never use partially rebuilt keys.
+The attached document-key sidecar upgrades schema 1 in place and preserves the main schema and path; any other unrecognized sidecar version recreates only the sidecar file. A generation mismatch starts or resumes a bounded rebuild from the main FTS table without reading session logs. Each committed batch checkpoints progress, and queries never use partially rebuilt keys.
 
 </details>
 

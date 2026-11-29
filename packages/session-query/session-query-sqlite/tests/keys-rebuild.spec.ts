@@ -1,8 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it, expect } from 'vitest'
-import { openSearchDatabase, rebuildDocumentKeysBatch } from '../src/schema.ts'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  openSearchDatabase, rebuildDocumentKeysBatch,
+  SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION, SESSION_QUERY_SQLITE_SCHEMA_VERSION,
+} from '../src/schema.ts'
 
 it('resumes copying sidecar rows after close, and never marks a partial copy ready', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-session-key-resume-'))
@@ -55,6 +59,64 @@ it('uses NORMAL only in WAL and applies the policy to both attached files', asyn
     expect(sync.get('rollback-normal')).toEqual(sync.get('default'))
     expect(sync.get('wal-normal')?.[0]).toBe(sync.get('wal-normal')?.[1])
     expect(sync.get('wal-normal')).not.toEqual(sync.get('default'))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+async function filledIndex(path: string, keys: string): Promise<void> {
+  using db = await openSearchDatabase(path, 'wal', keys, 'fixture', 'normal')
+  db.exec(`WITH RECURSIVE offsets(seq) AS (
+    VALUES (0) UNION ALL SELECT seq + 1 FROM offsets WHERE seq < 3999
+  ) INSERT INTO persisted_docs (text, session_id, seq, type, time, surface, codepoint_length)
+    SELECT 'needle ' || hex(randomblob(256)), 'session', seq, 'user/message', seq, 'current', 519 FROM offsets`)
+  while (!rebuildDocumentKeysBatch(db)) { /* copy every key row */ }
+}
+
+it('recreates both files and releases their space when the schema version or fingerprint differs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-session-reset-'))
+  const path = join(directory, 'derived.db')
+  const keys = path + '.keys.db'
+  try {
+    for (const change of ['version', 'fingerprint'] as const) {
+      await filledIndex(path, keys)
+      const before = { main: (await stat(path)).size, keys: (await stat(keys)).size }
+      if (change === 'version') {
+        const raw = new DatabaseSync(path)
+        raw.exec(`PRAGMA user_version = ${SESSION_QUERY_SQLITE_SCHEMA_VERSION - 1}`)
+        raw.close()
+      }
+      {
+        using db = await openSearchDatabase(path, 'wal', keys, change === 'fingerprint' ? 'changed' : 'fixture', 'normal')
+        expect(db.prepare('SELECT count(*) AS n FROM persisted_docs').get()?.n).toBe(0)
+        expect(db.prepare('SELECT count(*) AS n FROM keys.persisted_doc_keys').get()?.n).toBe(0)
+        expect(db.prepare('SELECT main_generation FROM keys.key_state').get()?.main_generation).toBeNull()
+      }
+      expect((await stat(path)).size).toBeLessThan(before.main / 10)
+      expect((await stat(keys)).size).toBeLessThan(before.keys / 2)
+      await rm(path); await rm(keys)
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('recreates only the sidecar for an unrecognized sidecar version', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-session-keys-reset-'))
+  const path = join(directory, 'derived.db')
+  const keys = path + '.keys.db'
+  try {
+    await filledIndex(path, keys)
+    const before = (await stat(keys)).size
+    const raw = new DatabaseSync(keys)
+    raw.exec(`PRAGMA user_version = ${SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION + 1}`)
+    raw.close()
+    {
+      using db = await openSearchDatabase(path, 'wal', keys, 'fixture', 'normal')
+      expect(db.prepare('SELECT count(*) AS n FROM persisted_docs').get()?.n).toBe(4000)
+      expect(db.prepare('SELECT count(*) AS n FROM keys.persisted_doc_keys').get()?.n).toBe(0)
+    }
+    expect((await stat(keys)).size).toBeLessThan(before / 2)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
