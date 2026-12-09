@@ -119,7 +119,7 @@ describe('workspace placement', () => {
       setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'reviewing') },
     })
     parkParent(ctx, parent)
-    const published = new Map<string, { preset?: string; workspace?: object }>()
+    const published = new Map<string, { preset: string | undefined; workspace: object | undefined }>()
     ctx.on('agent/created', ({ agent }) => {
       const generation = scopeParentOf(scopeOf(agent.ctx)!)
       published.set(agent.id, {
