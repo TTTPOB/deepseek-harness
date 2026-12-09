@@ -6,7 +6,7 @@ import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
-import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type { Config as JsonlConfig } from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine, {
   SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY,
@@ -20,7 +20,7 @@ import SessionQueryEngine, {
 import type {
   Config as SessionQueryConfig,
   SessionEventSearchPage, SessionEventSearchRequest, SessionSearchExecContext,
-  SessionSearchHit, SessionSearchPage, SessionSearchRequest,
+  SessionSearchHit, SessionSearchPage, SessionSearchRequest, SessionTitleSnapshot,
 } from '@deepseek-ai/dsh-session-query'
 import { createIndexTextExtractor, type IndexContentConfig } from './index-content.ts'
 import type { JournalMode, Synchronous } from './schema.ts'
@@ -286,6 +286,40 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     }), signal)
   }
 
+  protected override readPersistedTitle(
+    id: SessionId, revision: SessionPersistenceRevision, identity: symbol, signal?: AbortSignal,
+  ): Promise<{ title: SessionTitleSnapshot | undefined } | undefined> {
+    return this.withTitleBinding(identity, signal, (worker, epoch) => worker.call({ kind: 'read-title', epoch, id, revision }))
+  }
+
+  protected override async backfillPersistedTitle(
+    id: SessionId, revision: SessionPersistenceRevision, identity: symbol, title: SessionTitleSnapshot | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.withTitleBinding(identity, signal, (worker, epoch) => worker.call({ kind: 'backfill-title', epoch, id, revision, title }))
+  }
+
+  private async withTitleBinding<T>(
+    identity: symbol, signal: AbortSignal | undefined, run: (worker: SearchWorker, epoch: number) => Promise<T>,
+  ): Promise<T | undefined> {
+    const { binding, worker } = this
+    const isCurrent = () => !this.closed && this.binding === binding
+    if (!isCurrent() || worker === undefined || !binding.reuseDisk || binding.source?.identity !== identity) return undefined
+    try {
+      await waitWithAbort(this.opening ?? Promise.resolve(), signal)
+      if (!isCurrent()) return undefined
+      await waitWithAbort(this.bind(binding), signal)
+      assertNotAborted(signal)
+      if (!isCurrent()) return undefined
+      const result = await waitWithAbort(run(worker, binding.epoch), signal)
+      return isCurrent() ? result : undefined
+    } catch (error: unknown) {
+      assertNotAborted(signal)
+      if (isCurrent()) throw error
+      return undefined
+    }
+  }
+
   private async refreshCorpus(binding: Binding, signal: AbortSignal | undefined): Promise<void> {
     if (!binding.ready) {
       const { warmupWaitMs } = this.config
@@ -486,9 +520,15 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         const command = { kind: 'stored', epoch, snapshot, reuseDisk } as const
         let result = await worker.call(command)
         if (result === 'needs-log') {
-          const log = await readColdSessionLog(source, id, signal)
+          const before = await stat()
           this.assertBinding(binding)
-          result = await worker.call({ ...command, log })
+          if (before?.revision !== snapshot.revision) result = 'changed'
+          else {
+            const log = await readColdSessionLog(source, id, signal)
+            const after = await stat()
+            this.assertBinding(binding)
+            result = after?.revision === snapshot.revision ? await worker.call({ ...command, log }) : 'changed'
+          }
         }
         session = this.ctx.sessions.get(id)
         if (result !== 'changed') break

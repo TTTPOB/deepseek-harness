@@ -8,7 +8,7 @@ import type { SessionPersistenceRevision } from '@deepseek-ai/dsh-session-persis
 import { SessionQueryError, SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import type {
   SessionEventSearchHit, SessionEventSearchPage, SessionSearchHit,
-  SessionSearchCursor as SessionSearchCursorValue, SessionSearchPage,
+  SessionSearchCursor as SessionSearchCursorValue, SessionSearchPage, SessionTitleSnapshot,
 } from '@deepseek-ai/dsh-session-query'
 import { SharedBm25 } from './bm25.ts'
 import type { ObservedLiveSession, ObservedSession } from './protocol.ts'
@@ -47,7 +47,7 @@ export class SearchStore {
   private mainGeneration: number
   private readonly observedRevisions = new Map<SessionId, SessionPersistenceRevision>()
 
-  /** @param db - connection with complete keys and connection-local schemas.
+  /** @param db - initialized connection; FTS operations require a completed document-key rebuild.
    * @param snippetChars - maximum snippet code points.
    */
   constructor(private readonly db: DatabaseSync, private readonly snippetChars: number) {
@@ -76,6 +76,33 @@ export class SearchStore {
   }
 
   /**
+   * Read a title observation for an exact persisted revision, without accessing FTS or its keys.
+   * @param id - stored session identity.
+   * @param revision - exact backend revision.
+   * @returns the observed title (including absence), or undefined if the revision has no observation.
+   * @throws {SessionQueryError} if a known title is malformed.
+   */
+  readTitle(id: SessionId, revision: SessionPersistenceRevision): { title: SessionTitleSnapshot | undefined } | undefined {
+    const row = this.db.prepare('SELECT title_json FROM persisted_sessions WHERE id = ? AND revision = ? AND title_known = 1')
+      .get(id, revision)
+    if (row === undefined) return undefined
+    if (row.title_json === null) return { title: undefined }
+    if (typeof row.title_json !== 'string') throw invalidCachedTitle(id)
+    return { title: parseTitle(id, row.title_json) }
+  }
+
+  /**
+   * Record an observed title without creating a row or changing its indexed generation.
+   * @param id - stored session identity.
+   * @param revision - exact backend revision.
+   * @param title - title observation, including an observed absence.
+   */
+  backfillTitle(id: SessionId, revision: SessionPersistenceRevision, title: SessionTitleSnapshot | undefined): void {
+    this.db.prepare('UPDATE persisted_sessions SET title_json = ?, title_known = 1 WHERE id = ? AND revision = ?')
+      .run(encodeTitle(title), id, revision)
+  }
+
+  /**
    * Page persisted index identities for reconciliation against storage.
    * @param after - exclusive id checkpoint, or the initial empty lower bound.
    * @param limit - maximum number of indexed ids to return.
@@ -87,12 +114,13 @@ export class SearchStore {
   }
 
   /**
-   * Replace one stored revision and its documents in one transaction.
+   * Replace one stored revision, its documents, and its title observation in one transaction.
    * @param entry - validated projection of the matching log.
    * @param revision - exact backend revision.
+   * @param title - latest logged title, including an observed absence.
    */
-  writeStored(entry: ObservedSession, revision: SessionPersistenceRevision): void {
-    this.durableTransaction(generation => this._replacePersistedSession(entry, revision, generation))
+  writeStored(entry: ObservedSession, revision: SessionPersistenceRevision, title: SessionTitleSnapshot | undefined): void {
+    this.durableTransaction(generation => this._replacePersistedSession(entry, revision, generation, title))
     this.observedRevisions.set(entry.header.id, revision)
   }
 
@@ -191,20 +219,23 @@ export class SearchStore {
     entry: ObservedSession,
     revision: SessionPersistenceRevision,
     generation: number,
+    title: SessionTitleSnapshot | undefined,
   ): void {
     const db = this.db
     db.prepare(`
       INSERT INTO persisted_sessions
-        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, revision, generation)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, revision, generation, title_json, title_known)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
       ON CONFLICT(id) DO UPDATE SET version=excluded.version, created_at=excluded.created_at,
         cwd=excluded.cwd, parent_session=excluded.parent_session, seed_length=excluded.seed_length,
         delegation_depth=excluded.delegation_depth, agent_preset=excluded.agent_preset,
-        revision=excluded.revision, generation=excluded.generation
+        revision=excluded.revision, generation=excluded.generation,
+        title_json=excluded.title_json, title_known=excluded.title_known
     `).run(
       ...headerBindings(entry.header, entry.inheritedEventCount),
       revision,
       generation,
+      encodeTitle(title),
     )
     this._upsertDocuments('persisted', entry)
   }
@@ -352,6 +383,49 @@ export class SearchStore {
     }
   }
 
+}
+
+function encodeTitle(title: SessionTitleSnapshot | undefined): string | null {
+  return title === undefined ? null : JSON.stringify(title)
+}
+
+function invalidCachedTitle(id: SessionId, cause?: SyntaxError): SessionQueryError {
+  return new SessionQueryError(`malformed SQLite title snapshot for session "${id}"`, 'SESSION_QUERY_INDEX_FAILED', { cause })
+}
+
+function parseTitle(id: SessionId, json: string): SessionTitleSnapshot {
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch (error: unknown) {
+    if (error instanceof SyntaxError) throw invalidCachedTitle(id, error)
+    throw error
+  }
+  if (!isRecord(value) || typeof value.title !== 'string' || value.title === ''
+    || !Array.isArray(value.messageSeqs) || !value.messageSeqs.every(isSeq)
+    || !isSeq(value.eventSeq) || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)
+    || !isRecord(value.source)) throw invalidCachedTitle(id)
+  const { source } = value
+  switch (source.kind) {
+    case 'fallback':
+    case 'user': break
+    case 'provider':
+      if (typeof source.provider !== 'string' || (source.model !== undefined
+        && (!isRecord(source.model) || typeof source.model.provider !== 'string' || typeof source.model.model !== 'string'))) {
+        throw invalidCachedTitle(id)
+      }
+      break
+    default: throw invalidCachedTitle(id)
+  }
+  return value as typeof value & SessionTitleSnapshot
+}
+
+function isSeq(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function headerBindings(

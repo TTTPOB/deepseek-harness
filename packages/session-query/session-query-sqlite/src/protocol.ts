@@ -1,9 +1,9 @@
 /** Structured-clone messages between the SQLite search service and its worker. */
 
 import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type { Config as JsonlConfig } from '@deepseek-ai/dsh-session-persistence-jsonl'
-import type { SessionEventSearchDocument, SessionEventSearchPage, SessionQueryErrorCode, SessionSearchHit, SessionSearchPage } from '@deepseek-ai/dsh-session-query'
+import type { SessionEventSearchDocument, SessionEventSearchPage, SessionQueryErrorCode, SessionSearchHit, SessionSearchPage, SessionTitleSnapshot } from '@deepseek-ai/dsh-session-query'
 import type { IndexContentConfig } from './index-content.ts'
 import type { NormalizedEventRequest, NormalizedSessionRequest } from './query.ts'
 import type { JournalMode, Synchronous } from './schema.ts'
@@ -44,6 +44,8 @@ export type Command =
   | { kind: 'stat'; epoch: number; id: SessionId }
   | { kind: 'stored'; epoch: number; snapshot: SessionPersistenceSnapshot; reuseDisk: boolean; log?: SearchLog }
   | { kind: 'live'; epoch: number; id: SessionId; entry?: ObservedLiveSession; persisted: boolean }
+  | { kind: 'read-title'; epoch: number; id: SessionId; revision: SessionPersistenceRevision }
+  | { kind: 'backfill-title'; epoch: number; id: SessionId; revision: SessionPersistenceRevision; title: SessionTitleSnapshot | undefined }
   | { kind: 'indexed'; epoch: number; after: string; limit: number }
   | { kind: 'remove'; epoch: number; ids: readonly SessionId[] }
   | { kind: 'sessions'; epoch: number; request: NormalizedSessionRequest; persisted: boolean }
@@ -59,6 +61,8 @@ export interface Result {
   stat: SessionPersistenceSnapshot | undefined
   stored: 'current' | 'needs-log' | 'changed' | 'written'
   live: undefined
+  'read-title': { title: SessionTitleSnapshot | undefined } | undefined
+  'backfill-title': undefined
   indexed: readonly SessionId[]
   remove: undefined
   sessions: SessionSearchPage<SessionSearchHit>

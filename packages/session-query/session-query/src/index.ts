@@ -16,6 +16,7 @@ import {
 } from '@deepseek-ai/dsh-session'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type { SessionTitleSnapshot } from '@deepseek-ai/dsh-session-title'
+import type { SessionPersistenceRevision } from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionCaptureReader,
   SessionEventResultFilter,
@@ -68,6 +69,8 @@ import { SessionPages, assertReadPageLimit } from './paging.ts'
 import { extractSessionEventText } from './extraction.ts'
 
 export type * from './types.ts'
+export { foldSessionTitle }
+export type { SessionTitleSnapshot }
 export { SessionSearchCursor } from './cursor.ts'
 export type { Config, SessionQueryErrorCode } from './config.ts'
 export {
@@ -375,7 +378,31 @@ export abstract class SessionQueryEngine extends Service {
     sessionIds: readonly SessionId[],
     signal?: AbortSignal,
   ): Promise<SessionTitleObservationResult[]> {
-    return this._corpus.readTitleSnapshots(sessionIds, foldSessionTitle, signal)
+    return this._corpus.readTitleSnapshots(sessionIds, foldSessionTitle, signal, {
+      read: (id, revision, identity) => this.readPersistedTitle(id, revision, identity, signal),
+      backfill: (id, revision, identity, title) => this.backfillPersistedTitle(id, revision, identity, title, signal),
+    })
+  }
+
+  /** Read an already materialized title for this exact persisted revision. */
+  protected readPersistedTitle(
+    _id: SessionId,
+    _revision: SessionPersistenceRevision,
+    _identity: symbol,
+    _signal?: AbortSignal,
+  ): Promise<{ title: SessionTitleSnapshot | undefined } | undefined> | undefined {
+    return undefined
+  }
+
+  /** Publish a freshly read title to an existing matching index record. */
+  protected backfillPersistedTitle(
+    _id: SessionId,
+    _revision: SessionPersistenceRevision,
+    _identity: symbol,
+    _title: SessionTitleSnapshot | undefined,
+    _signal?: AbortSignal,
+  ): Promise<void> | undefined {
+    return undefined
   }
 
   /**

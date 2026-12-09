@@ -4,8 +4,10 @@ import type { DatabaseSync } from 'node:sqlite'
 import { mkdir, open, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-/** Current derived-index schema version. Incompatible versions recreate the index files. */
-export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 9
+/** Current derived-index schema version. Version 9 upgrades in place; incompatible versions recreate the index files. */
+export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 10
+
+const TITLE_CACHE_PREDECESSOR = 9
 
 /** SQLite application id protecting unrelated databases from derived resets. */
 export const SESSION_QUERY_SQLITE_APPLICATION_ID = 0x44534851
@@ -76,6 +78,7 @@ export async function openSearchDatabase(
   const db = new DatabaseSync(actual)
   let reset: boolean
   let resetKeys: boolean
+  let migrateMain: boolean
   let keysVersion: number
   try {
     const { application_id: applicationId } = db.prepare('PRAGMA application_id').get() as { application_id: number }
@@ -89,7 +92,8 @@ export async function openSearchDatabase(
     }
     const derived = applicationId === SESSION_QUERY_SQLITE_APPLICATION_ID
     if (derived) assertDerivedUserTables(actual, userTables)
-    reset = derived && (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION || db.prepare(
+    migrateMain = derived && version === TITLE_CACHE_PREDECESSOR
+    reset = derived && (!migrateMain && version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION || db.prepare(
       'SELECT content_fingerprint FROM search_state WHERE singleton = 1',
     ).get()?.content_fingerprint !== contentFingerprint)
     db.prepare('ATTACH DATABASE ? AS keys').run(keys)
@@ -134,6 +138,10 @@ export async function openSearchDatabase(
     db.exec(`PRAGMA synchronous = ${sync}; PRAGMA keys.synchronous = ${sync}`)
     db.exec('BEGIN IMMEDIATE')
     try {
+      if (migrateMain) db.exec(`
+        ALTER TABLE persisted_sessions ADD COLUMN title_json TEXT;
+        ALTER TABLE persisted_sessions ADD COLUMN title_known INTEGER NOT NULL DEFAULT 0 CHECK (title_known IN (0, 1));
+      `)
       ensurePersistentSchema(db, contentFingerprint)
       ensureDocumentKeySchema(db, keysVersion === 1)
       db.exec('COMMIT')
@@ -191,7 +199,9 @@ function ensurePersistentSchema(db: DatabaseSync, contentFingerprint: string): v
       delegation_depth INTEGER,
       agent_preset  TEXT,
       revision       TEXT NOT NULL,
-      generation     INTEGER NOT NULL
+      generation     INTEGER NOT NULL,
+      title_json     TEXT,
+      title_known    INTEGER NOT NULL DEFAULT 0 CHECK (title_known IN (0, 1))
     ) STRICT
   `)
   db.exec(`

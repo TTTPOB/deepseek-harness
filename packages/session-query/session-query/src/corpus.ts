@@ -21,6 +21,11 @@ export interface LogicalSession {
 
 type Title = SessionTitleObservation['title']
 
+interface PersistedTitles {
+  read(id: SessionId, revision: SessionPersistenceRevision, identity: symbol): Promise<{ title: Title } | undefined> | undefined
+  backfill(id: SessionId, revision: SessionPersistenceRevision, identity: symbol, title: Title): Promise<void> | undefined
+}
+
 interface CachedTitle {
   identity: symbol
   revision: SessionPersistenceRevision
@@ -173,12 +178,14 @@ export class SessionCorpus {
    * @param sessionIds - sessions to resolve in first-occurrence order.
    * @param foldTitle - extract the latest title from a log.
    * @param signal - cancellation shared by every persisted observation and inspection.
+   * @param index - optional index operations supplied by the query backend.
    * @returns one fulfilled or rejected observation per unique requested id.
    */
   async readTitleSnapshots(
     sessionIds: readonly SessionId[],
     foldTitle: (events: readonly SessionEvent[]) => Title,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    index: PersistedTitles,
   ): Promise<SessionTitleObservationResult[]> {
     const ids = [...new Set(sessionIds)]
     signal?.throwIfAborted()
@@ -222,6 +229,24 @@ export class SessionCorpus {
           resolved.set(sessionId, observeTitle(listed.header, cached.title))
           return
         }
+        const { identity } = persistence
+        const { revision } = listed
+        const lookup = index.read(sessionId, revision, identity)
+        if (lookup !== undefined) {
+          const indexed = await lookup
+          signal?.throwIfAborted()
+          const attached = this._ctx.sessions.get(sessionId)
+          if (attached !== undefined) {
+            resolved.set(sessionId, observeLiveTitle(attached, foldTitle, signal))
+            return
+          }
+          if (indexed !== undefined) {
+            const title = freezeIndexedTitle(indexed.title)
+            this._titles.set(sessionId, { identity, revision, title })
+            resolved.set(sessionId, observeTitle(listed.header, title))
+            return
+          }
+        }
         const loaded = await inspectPersisted(persistence, sessionId, signal)
         signal?.throwIfAborted()
         const attached = this._ctx.sessions.get(sessionId)
@@ -231,8 +256,14 @@ export class SessionCorpus {
         }
         assertSessionHeadersCompatible(loaded.header, listed.header)
         const title = foldTitle(loaded.events)
-        this._titles.set(sessionId, { identity: persistence.identity, revision: listed.revision, title })
-        resolved.set(sessionId, observeTitle(loaded.header, title))
+        const backfill = index.backfill(sessionId, revision, identity, title)
+        if (backfill !== undefined) await backfill
+        signal?.throwIfAborted()
+        this._titles.set(sessionId, { identity, revision, title })
+        const live = this._ctx.sessions.get(sessionId)
+        resolved.set(sessionId, live === undefined
+          ? observeTitle(loaded.header, title)
+          : observeLiveTitle(live, foldTitle, signal))
       } catch (error: unknown) {
         if (signal?.aborted) signal.throwIfAborted()
         resolved.set(sessionId, { sessionId, status: 'rejected', reason: error })
@@ -281,13 +312,21 @@ function observeLiveTitle(
   }
 }
 
+function freezeIndexedTitle(title: Title): Title {
+  if (title === undefined) return undefined
+  Object.freeze(title.messageSeqs)
+  if (title.source.kind === 'provider' && title.source.model !== undefined) Object.freeze(title.source.model)
+  Object.freeze(title.source)
+  return Object.freeze(title)
+}
+
 function observeTitle(header: SessionHeader, title: Title): SessionTitleObservationResult {
   return {
     sessionId: header.id,
     status: 'fulfilled',
     value: {
       session: structuredClone(header),
-      ...title === undefined ? {} : { title: structuredClone(title) },
+      ...title === undefined ? {} : { title },
     },
   }
 }

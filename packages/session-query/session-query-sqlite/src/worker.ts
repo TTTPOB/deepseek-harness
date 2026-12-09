@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import {
-  SessionQueryError, assertSessionHeadersCompatible, buildSessionEventSearchDocuments, readColdSessionLog,
+  SessionQueryError, assertSessionHeadersCompatible, buildSessionEventSearchDocuments, foldSessionTitle, readColdSessionLog,
 } from '@deepseek-ai/dsh-session-query'
 import { createIndexTextExtractor, indexContentFingerprint } from './index-content.ts'
 import type { Command, Result, WorkerConfig, WorkerRequest, WorkerResponse } from './protocol.ts'
@@ -71,8 +71,13 @@ async function dispatch(command: Command): Promise<Result[keyof Result]> {
     return batch
   }
   if (command.kind === 'stat') return (await reader?.promise)?.stat(command.id)
-  if (!keysReady) throw new SessionQueryError('session search document keys are rebuilding; retry shortly', 'SESSION_QUERY_INDEX_WARMING')
   store ??= new SearchStore(db, config.snippetChars)
+  if (command.kind === 'read-title') return store.readTitle(command.id, command.revision)
+  if (command.kind === 'backfill-title') {
+    store.backfillTitle(command.id, command.revision, command.title)
+    return undefined
+  }
+  if (!keysReady) throw new SessionQueryError('session search document keys are rebuilding; retry shortly', 'SESSION_QUERY_INDEX_WARMING')
   switch (command.kind) {
     case 'stored': {
       const { snapshot } = command
@@ -94,7 +99,7 @@ async function dispatch(command: Command): Promise<Result[keyof Result]> {
       assertSessionHeadersCompatible(snapshot.header, log.header)
       const { header, inheritedEventCount, events } = log
       const documents = buildSessionEventSearchDocuments(id, events, extractIndexText)
-      store.writeStored({ header, inheritedEventCount, documents }, snapshot.revision)
+      store.writeStored({ header, inheritedEventCount, documents }, snapshot.revision, foldSessionTitle(events))
       return 'written'
     }
     case 'live': store.writeLive(command.id, command.entry, command.persisted); return undefined

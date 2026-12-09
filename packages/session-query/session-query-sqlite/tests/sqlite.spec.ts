@@ -1626,7 +1626,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
     const staleOwner = await liveContext({ path: stalePath })
     await (staleOwner.sessionQuery as SqliteSessionQueryEngine).close()
     const stale = new DatabaseSync(stalePath)
-    stale.exec(`PRAGMA user_version = ${SESSION_QUERY_SQLITE_SCHEMA_VERSION - 1}`)
+    stale.exec(`PRAGMA user_version = ${SESSION_QUERY_SQLITE_SCHEMA_VERSION + 1}`)
     stale.close()
     const staleCtx = await liveContext({ path: stalePath })
     staleCtx.sessions.create(SessionId('live'), { seed: messageEvents('needle') })
@@ -2440,6 +2440,112 @@ describe('SQLite document-key sidecar', () => {
     db.close()
     return rows.map(row => row.name)
   }
+
+  it('reopens on the same revision and reads indexed title presence and absence without reading logs', async () => {
+    const path = await temporaryPath()
+    const named = header('indexed-title')
+    const unnamed = header('indexed-no-title')
+    const latest: SessionEvent<'session/title'> = {
+      type: 'session/title', seq: SessionSeq(2), time: 101,
+      data: { title: 'Indexed title', source: { kind: 'user' }, messageSeqs: [] },
+    }
+    TestPersistence.reset([
+      { meta: named, events: [...messageEvents('needle'), { ...latest, seq: SessionSeq(1), time: 100,
+        data: { ...latest.data, title: 'Earlier title' } }, latest] },
+      { meta: unnamed, events: messageEvents('needle') },
+    ])
+    const first = await persistedOwner({ path })
+    try {
+      expect((await searchSessions(first.ctx, { query: 'needle' })).items).toHaveLength(2)
+    } finally {
+      await first.close()
+    }
+    TestPersistence.reads.clear()
+    const reopened = await persistedOwner({ path })
+    try {
+      expect(await reopened.ctx.sessionQuery.readTitle(named.id)).toEqual({
+        ...latest.data, eventSeq: latest.seq, updatedAt: latest.time,
+      })
+      expect(await reopened.ctx.sessionQuery.readTitle(unnamed.id)).toBeUndefined()
+      expect(TestPersistence.reads.size).toBe(0)
+    } finally {
+      await reopened.close()
+    }
+  })
+
+  it('cold-reads a changed revision and does not backfill a stale index row', async () => {
+    const path = await temporaryPath()
+    const meta = header('changed-title')
+    const title: SessionEvent<'session/title'> = {
+      type: 'session/title', seq: SessionSeq(1), time: 100,
+      data: { title: 'Previous title', source: { kind: 'user' }, messageSeqs: [] },
+    }
+    TestPersistence.reset([{ meta, events: [...messageEvents('needle'), title] }])
+    const first = await persistedOwner({ path })
+    let priorRevision: SessionPersistenceRevision | undefined
+    try {
+      expect((await searchSessions(first.ctx, { query: 'needle' })).items).toHaveLength(1)
+      priorRevision = (await first.ctx.sessionPersistence.stat(meta.id))?.revision
+    } finally {
+      await first.close()
+    }
+    TestPersistence.set({ meta, events: [...messageEvents('needle'), { ...title, time: 110,
+      data: { ...title.data, title: 'Current title' } }] })
+    TestPersistence.reads.clear()
+    const warmup = Promise.withResolvers<undefined>()
+    TestPersistence.listGate = warmup.promise
+    let close: (() => Promise<void>) | undefined
+    try {
+      const reopened = await persistedOwner({ path })
+      close = reopened.close
+      expect(await reopened.ctx.sessionQuery.readTitle(meta.id)).toEqual({
+        title: 'Current title', source: { kind: 'user' }, messageSeqs: [], eventSeq: title.seq, updatedAt: 110,
+      })
+      expect(TestPersistence.reads.get(meta.id)).toBe(1)
+      using db = new DatabaseSync(path, { readOnly: true })
+      const row = db.prepare('SELECT revision, title_json FROM persisted_sessions WHERE id = ?').get(meta.id)
+      expect(row?.revision).toBe(priorRevision)
+      expect(JSON.parse(String(row?.title_json))).toEqual({ ...title.data, eventSeq: title.seq, updatedAt: title.time })
+    } finally {
+      try { await close?.() } finally { warmup.resolve(undefined) }
+    }
+  })
+
+  it('backfills an unknown title of the indexed revision without changing generations', async () => {
+    const path = await temporaryPath()
+    const meta = header('backfill-title')
+    const title: SessionEvent<'session/title'> = {
+      type: 'session/title', seq: SessionSeq(1), time: 100,
+      data: { title: 'Observed title', source: { kind: 'user' }, messageSeqs: [] },
+    }
+    TestPersistence.reset([{ meta, events: [...messageEvents('needle'), title] }])
+    const first = await persistedOwner({ path })
+    try {
+      expect((await searchSessions(first.ctx, { query: 'needle' })).items).toHaveLength(1)
+    } finally {
+      await first.close()
+    }
+    {
+      using db = new DatabaseSync(path)
+      db.exec('UPDATE persisted_sessions SET title_json = NULL, title_known = 0')
+    }
+    TestPersistence.reads.clear()
+    const reopened = await persistedOwner({ path })
+    try {
+      const snapshot = { ...title.data, eventSeq: title.seq, updatedAt: title.time }
+      expect(await reopened.ctx.sessionQuery.readTitle(meta.id)).toEqual(snapshot)
+      expect(TestPersistence.reads.get(meta.id)).toBe(1)
+      using db = new DatabaseSync(path, { readOnly: true })
+      db.prepare('ATTACH DATABASE ? AS keys').run(path + '.keys.db')
+      const row = db.prepare('SELECT title_json, title_known, generation FROM persisted_sessions').get()
+      expect(row).toMatchObject({ title_known: 1, generation: 1 })
+      expect(JSON.parse(String(row?.title_json))).toEqual(snapshot)
+      expect(db.prepare('SELECT global_generation FROM search_state').get()).toEqual({ global_generation: 1 })
+      expect(db.prepare('SELECT main_generation FROM keys.key_state').get()).toEqual({ main_generation: 1 })
+    } finally {
+      await reopened.close()
+    }
+  })
 
   it('keeps the main index on the upstream schema and looks documents up through indexed sidecar keys', async () => {
     const path = await temporaryPath()
