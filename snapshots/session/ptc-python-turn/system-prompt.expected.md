@@ -369,7 +369,7 @@ class SkillOutput(TypedDict):
     content: str
 
 class SubagentArgs(TypedDict):
-    # Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent.
+    # Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. Under workspace-write, the child can modify files only inside this directory; if you are also under workspace-write, it must be inside your own writable area.
     cwd: NotRequired[str]
     # A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request.
     description: str
@@ -377,6 +377,8 @@ class SubagentArgs(TypedDict):
     name: NotRequired[str]
     # The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs.
     prompt: str
+    # Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled.
+    permission_preset: NotRequired[str]
     # Additional keys beyond those declared are allowed.
 
 class SubagentOutput(TypedDict):
@@ -384,7 +386,7 @@ class SubagentOutput(TypedDict):
     name: str
 
 class SubagentForkArgs(TypedDict):
-    # Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent.
+    # Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. Under workspace-write, the child can modify files only inside this directory; if you are also under workspace-write, it must be inside your own writable area.
     cwd: NotRequired[str]
     # A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request.
     description: str
@@ -392,6 +394,8 @@ class SubagentForkArgs(TypedDict):
     name: NotRequired[str]
     # The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new.
     prompt: str
+    # Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled.
+    permission_preset: NotRequired[str]
     # Additional keys beyond those declared are allowed.
 
 class SubagentForkOutput(TypedDict):
