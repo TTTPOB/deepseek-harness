@@ -58,6 +58,11 @@ function eventLog(text = 'hello'): SessionEvent[] {
   }]
 }
 
+function storedTitle(title: string, seq = 0): SessionEvent {
+  return { type: 'session/title', seq: SessionSeq(seq), time: seq + 1,
+    data: { title, messageSeqs: [], source: { kind: 'user' } } }
+}
+
 class TestHandle implements SessionHandle {
   readonly inheritedEventCount = SessionLogOffset(0)
 
@@ -834,6 +839,49 @@ describe('session-query exact reads', () => {
     expect(TestPersistence.readCalls).toEqual([second.id, first.id])
     expect(TestPersistence.statSignals).toEqual([signal, signal, signal])
     expect(TestPersistence.readSignals).toEqual([signal, signal])
+  })
+
+  it('reuses unchanged cold titles and no-title results without reading again', async () => {
+    const titled = header('cached-title')
+    const untitled = header('cached-no-title')
+    TestPersistence.reset([
+      { meta: titled, events: [storedTitle('Original')] },
+      { meta: untitled, events: [] },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    const first = await ctx.sessionQuery.readTitleSnapshots([titled.id, untitled.id])
+    expect(first[0]).toMatchObject({ value: { title: { title: 'Original' } } })
+    expect(first[1]).toMatchObject({ value: { session: untitled } })
+    expect(first[1]).not.toHaveProperty('value.title')
+    await expect(ctx.sessionQuery.readTitleSnapshots([titled.id, untitled.id])).resolves.toEqual(first)
+    expect(TestPersistence.readCalls).toEqual([titled.id, untitled.id])
+  })
+
+  it('reads the new cold title after an append changes the revision', async () => {
+    const meta = header('updated-cached-title')
+    TestPersistence.reset([{ meta, events: [storedTitle('Original')] }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    await expect(ctx.sessionQuery.readTitle(meta.id)).resolves.toMatchObject({ title: 'Original' })
+
+    TestPersistence.entries.get(meta.id)!.events.push(storedTitle('Updated', 1))
+    await expect(ctx.sessionQuery.readTitle(meta.id)).resolves.toMatchObject({ title: 'Updated' })
+  })
+
+  it('discards a cached cold title when its session disappears', async () => {
+    const meta = header('deleted-cached-title')
+    TestPersistence.reset([{ meta, events: [storedTitle('Original')] }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    await expect(ctx.sessionQuery.readTitle(meta.id)).resolves.toMatchObject({ title: 'Original' })
+
+    TestPersistence.entries.delete(meta.id)
+    await expect(ctx.sessionQuery.readTitle(meta.id)).rejects.toMatchObject({ code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+
+    TestPersistence.entries.set(meta.id, { meta, events: [storedTitle('Recreated')] })
+    await expect(ctx.sessionQuery.readTitle(meta.id)).resolves.toMatchObject({ title: 'Recreated' })
   })
 
   it('bounds persisted title inspection concurrency while preserving ordered results', async () => {

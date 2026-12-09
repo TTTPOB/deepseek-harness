@@ -375,13 +375,7 @@ export abstract class SessionQueryEngine extends Service {
     sessionIds: readonly SessionId[],
     signal?: AbortSignal,
   ): Promise<SessionTitleObservationResult[]> {
-    return this._corpus.projectMany(sessionIds, (source): SessionTitleObservation => {
-      const title = foldSessionTitle(source.events)
-      return {
-        session: structuredClone(source.header),
-        ...title === undefined ? {} : { title },
-      }
-    }, signal)
+    return this._corpus.readTitleSnapshots(sessionIds, foldSessionTitle, signal)
   }
 
   /**

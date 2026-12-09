@@ -3,8 +3,8 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { Session, SessionEvent, SessionHeader, SessionId , SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
-import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
-import type { SessionRecord } from './types.ts'
+import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionRecord, SessionTitleObservationResult, SessionTitleObservation } from './types.ts'
 import { SessionQueryError } from './config.ts'
 import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
 import { assertSessionHeadersCompatible } from './sources.ts'
@@ -19,18 +19,13 @@ export interface LogicalSession {
   events: SessionEvent[]
 }
 
-/** Borrowed source visible only during one synchronous batch projection. */
-export interface LogicalSessionSource {
-  /** Header selected with `events`; callers must clone retained output. */
-  readonly header: SessionHeader
-  /** Raw events selected with `header`; valid only for the projection call. */
-  readonly events: readonly SessionEvent[]
-}
+type Title = SessionTitleObservation['title']
 
-/** One source-projection result in a batch logical-corpus observation. */
-export type LogicalProjectionResult<Value> =
-  | { sessionId: SessionId; status: 'fulfilled'; value: Value }
-  | { sessionId: SessionId; status: 'rejected'; reason: unknown }
+interface CachedTitle {
+  identity: symbol
+  revision: SessionPersistenceRevision
+  title: Title
+}
 
 /** Resolves a live-preferred corpus against the persistence service mounted now. */
 export class SessionCorpus {
@@ -38,6 +33,7 @@ export class SessionCorpus {
   private readonly _optionalPersistenceFiber: Fiber
   private _catalog: { identity: symbol; expiresAt: number; headers: readonly SessionPersistenceSnapshot[] } | undefined
   private _catalogGeneration = 0
+  private readonly _titles = new Map<SessionId, CachedTitle>()
 
   constructor(
     private readonly _ctx: Context,
@@ -173,30 +169,27 @@ export class SessionCorpus {
   }
 
   /**
-   * Project unique logical sources through per-id persistence observations.
-   *
-   * The synchronous projector runs before a persisted worker claims its next id.
-   * Full logs are borrowed only for that call and never retained by the batch.
+   * Read titles from live logs or revision-checked persisted observations.
    * @param sessionIds - sessions to resolve in first-occurrence order.
-   * @param project - synchronous fold that owns/clones every retained value.
+   * @param foldTitle - extract the latest title from a log.
    * @param signal - cancellation shared by every persisted observation and inspection.
-   * @returns one fulfilled or rejected projected result per unique requested id.
+   * @returns one fulfilled or rejected observation per unique requested id.
    */
-  async projectMany<Value>(
+  async readTitleSnapshots(
     sessionIds: readonly SessionId[],
-    project: (source: LogicalSessionSource) => Value,
+    foldTitle: (events: readonly SessionEvent[]) => Title,
     signal?: AbortSignal,
-  ): Promise<LogicalProjectionResult<Value>[]> {
+  ): Promise<SessionTitleObservationResult[]> {
     const ids = [...new Set(sessionIds)]
     signal?.throwIfAborted()
-    const resolved = new Map<SessionId, LogicalProjectionResult<Value>>()
+    const resolved = new Map<SessionId, SessionTitleObservationResult>()
     const unresolved: SessionId[] = []
     for (const id of ids) {
       const session = this._ctx.sessions.get(id)
       if (session === undefined) {
         unresolved.push(id)
       } else {
-        resolved.set(id, projectSource(id, sourceLive(session), project, signal))
+        resolved.set(id, observeLiveTitle(session, foldTitle, signal))
       }
     }
     if (unresolved.length === 0) return orderedResults(ids, resolved)
@@ -214,24 +207,29 @@ export class SessionCorpus {
         const listed = await statPersisted(persistence, sessionId, signal)
         signal?.throwIfAborted()
         const current = this._ctx.sessions.get(sessionId)
+        if (listed === undefined) this._titles.delete(sessionId)
         if (current !== undefined || listed === undefined) {
           resolved.set(sessionId, current === undefined
             ? { sessionId, status: 'rejected', reason: notFound(sessionId) }
-            : projectSource(sessionId, sourceLive(current), project, signal))
+            : observeLiveTitle(current, foldTitle, signal))
+          return
+        }
+        const cached = this._titles.get(sessionId)
+        if (cached?.identity === persistence.identity && cached.revision === listed.revision) {
+          resolved.set(sessionId, observeTitle(listed.header, cached.title))
           return
         }
         const loaded = await inspectPersisted(persistence, sessionId, signal)
         signal?.throwIfAborted()
         const attached = this._ctx.sessions.get(sessionId)
         if (attached !== undefined) {
-          resolved.set(sessionId, projectSource(sessionId, sourceLive(attached), project, signal))
+          resolved.set(sessionId, observeLiveTitle(attached, foldTitle, signal))
           return
         }
         assertSessionHeadersCompatible(loaded.header, listed.header)
-        resolved.set(sessionId, projectSource(sessionId, {
-          header: loaded.header,
-          events: loaded.events,
-        }, project, signal))
+        const title = foldTitle(loaded.events)
+        this._titles.set(sessionId, { identity: persistence.identity, revision: listed.revision, title })
+        resolved.set(sessionId, observeTitle(loaded.header, title))
       } catch (error: unknown) {
         if (signal?.aborted) signal.throwIfAborted()
         resolved.set(sessionId, { sessionId, status: 'rejected', reason: error })
@@ -265,34 +263,37 @@ export class SessionCorpus {
   }
 }
 
-function projectSource<Value>(
-  sessionId: SessionId,
-  source: LogicalSessionSource,
-  project: (source: LogicalSessionSource) => Value,
+function observeLiveTitle(
+  session: Session,
+  foldTitle: (events: readonly SessionEvent[]) => Title,
   signal?: AbortSignal,
-): LogicalProjectionResult<Value> {
+): SessionTitleObservationResult {
   try {
     signal?.throwIfAborted()
-    const value = project(source)
-    signal?.throwIfAborted()
-    return { sessionId, status: 'fulfilled', value }
+    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+    return observeTitle(session.header, foldTitle(session.snapshotEvents()))
   } catch (reason: unknown) {
-    /* v8 ignore next -- the synchronous projector has no external cancellation yield */
-    if (signal?.aborted) signal.throwIfAborted()
-    return { sessionId, status: 'rejected', reason }
+    signal?.throwIfAborted()
+    return { sessionId: session.id, status: 'rejected', reason }
   }
 }
 
-function sourceLive(session: Session): LogicalSessionSource {
-  // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  return { header: session.header, events: session.snapshotEvents() }
+function observeTitle(header: SessionHeader, title: Title): SessionTitleObservationResult {
+  return {
+    sessionId: header.id,
+    status: 'fulfilled',
+    value: {
+      session: structuredClone(header),
+      ...title === undefined ? {} : { title: structuredClone(title) },
+    },
+  }
 }
 
-function orderedResults<Value>(
+function orderedResults(
   ids: readonly SessionId[],
-  resolved: ReadonlyMap<SessionId, LogicalProjectionResult<Value>>,
-): LogicalProjectionResult<Value>[] {
-  return ids.map(sessionId => resolved.get(sessionId) as LogicalProjectionResult<Value>)
+  resolved: ReadonlyMap<SessionId, SessionTitleObservationResult>,
+): SessionTitleObservationResult[] {
+  return ids.map(sessionId => resolved.get(sessionId) as SessionTitleObservationResult)
 }
 
 async function listPersisted(

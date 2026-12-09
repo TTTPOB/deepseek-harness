@@ -132,7 +132,7 @@ pageEvents({ sessionId, afterSeq?, types?, limit, includeText? }) 每页只观�
 
 ### 语料库解析
 
-`SessionCorpus` 通过 fiber 绑定可选的 `ctx.sessionPersistence`，并实时优先解析每次读取：已知实时目标直接快照，不查询持久化；否则只对该 id 执行 `stat`，再通过短生命周期的读取句柄完整读出日志，并在克隆前重新检查实时挂载。冷日志用 `interruptedTurnClosers` 在内存中补齐，读取从不修改持久化；stat 与加载观察之间会断言 header 兼容性。精确 id 筛选先取 id 条款交集，只 stat 这些 id，保留可用性标记与最新优先顺序；不含 id 条款的筛选仍列举语料库。批量标题读取对每个 id 执行有界并发 stat 与日志读取，隔离逐会话失败，而取消会拒绝整个批次。
+`SessionCorpus` 通过 fiber 绑定可选的 `ctx.sessionPersistence`，并实时优先解析每次读取：已知实时目标直接快照，不查询持久化；否则只对该 id 执行 `stat`，再通过短生命周期的读取句柄完整读出日志，并在克隆前重新检查实时挂载。冷日志用 `interruptedTurnClosers` 在内存中补齐，读取从不修改持久化；stat 与加载观察之间会断言 header 兼容性。精确 id 筛选先取 id 条款交集，只 stat 这些 id，保留可用性标记与最新优先顺序；不含 id 条款的筛选仍列举语料库。批量标题读取对每个 id 执行有界并发 stat，并隔离逐会话失败；取消会拒绝整个批次。查询实例按观察到的持久化修订缓存最新标题（包括无标题的结果）。修订未变时跳过事件日志；重启后首次读取仍需加载日志。
 
 ### 观察缓存
 
