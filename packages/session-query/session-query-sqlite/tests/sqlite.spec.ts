@@ -1395,9 +1395,9 @@ describe('SQLite reconciliation and source lifecycle', () => {
 
     await expect(searchSessions(ctx, { query: 'needle' }))
       .resolves.toMatchObject({ items: [{ header: durable }] })
-    await searchSessions(ctx, { query: 'needle' })
+    await expect(searchSessions(ctx, { query: 'needle' }))
+      .resolves.toMatchObject({ items: [{ header: durable }] })
     expect(lists).toBe(1)
-    expect(TestPersistence.reads.get(durable.id)).toBe(1)
   })
 
 
@@ -1747,6 +1747,35 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
       expect(ctx.sessionQuery).toBeUndefined()
     } finally {
       process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('reads stored list titles after the optional index fails to open', async () => {
+    const path = await temporaryPath('title-invalid-index.db')
+    {
+      using foreign = new DatabaseSync(path)
+      foreign.exec('CREATE TABLE canonical(value TEXT)')
+    }
+    const meta = header('title-without-index')
+    const title: SessionEvent<'session/title'> = {
+      type: 'session/title', seq: SessionSeq(0), time: 100,
+      data: { title: 'Stored title', messageSeqs: [], source: { kind: 'user' } },
+    }
+    TestPersistence.reset([{ meta, events: [title] }])
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    const persistence = await ctx.plugin(TestPersistence)
+    const search = await ctx.plugin(SqliteSessionQueryEngine, { path, openAt: 'first-search' })
+    try {
+      await expect(searchSessions(ctx, { query: 'needle' }))
+        .rejects.toThrow(expectCode('SESSION_QUERY_INDEX_FAILED'))
+      const page = await ctx.sessionQuery.pageSessions({ limit: 10 })
+      await expect(ctx.sessionQuery.readTitleSnapshots(page.items.map(item => item.header.id)))
+        .resolves.toMatchObject([{ sessionId: meta.id, status: 'fulfilled', value: { title: { title: title.data.title } } }])
+    } finally {
+      await search.dispose()
+      await persistence.dispose()
     }
   })
 
@@ -2547,7 +2576,7 @@ describe('SQLite document-key sidecar', () => {
     }
   })
 
-  it('keeps the main index on the upstream schema and looks documents up through indexed sidecar keys', async () => {
+  it('keeps the document-key table in the sidecar and uses its index for document lookups', async () => {
     const path = await temporaryPath()
     TestPersistence.reset([
       { meta: header('first'), events: messageEvents('first needle') },

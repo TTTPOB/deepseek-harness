@@ -80,15 +80,13 @@ export class SearchStore {
    * @param id - stored session identity.
    * @param revision - exact backend revision.
    * @returns the observed title (including absence), or undefined if the revision has no observation.
-   * @throws {SessionQueryError} if a known title is malformed.
    */
   readTitle(id: SessionId, revision: SessionPersistenceRevision): { title: SessionTitleSnapshot | undefined } | undefined {
     const row = this.db.prepare('SELECT title_json FROM persisted_sessions WHERE id = ? AND revision = ? AND title_known = 1')
       .get(id, revision)
     if (row === undefined) return undefined
-    if (row.title_json === null) return { title: undefined }
-    if (typeof row.title_json !== 'string') throw invalidCachedTitle(id)
-    return { title: parseTitle(id, row.title_json) }
+    const json = row.title_json as string | null
+    return { title: json === null ? undefined : JSON.parse(json) as SessionTitleSnapshot }
   }
 
   /**
@@ -387,45 +385,6 @@ export class SearchStore {
 
 function encodeTitle(title: SessionTitleSnapshot | undefined): string | null {
   return title === undefined ? null : JSON.stringify(title)
-}
-
-function invalidCachedTitle(id: SessionId, cause?: SyntaxError): SessionQueryError {
-  return new SessionQueryError(`malformed SQLite title snapshot for session "${id}"`, 'SESSION_QUERY_INDEX_FAILED', { cause })
-}
-
-function parseTitle(id: SessionId, json: string): SessionTitleSnapshot {
-  let value: unknown
-  try {
-    value = JSON.parse(json)
-  } catch (error: unknown) {
-    if (error instanceof SyntaxError) throw invalidCachedTitle(id, error)
-    throw error
-  }
-  if (!isRecord(value) || typeof value.title !== 'string' || value.title === ''
-    || !Array.isArray(value.messageSeqs) || !value.messageSeqs.every(isSeq)
-    || !isSeq(value.eventSeq) || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)
-    || !isRecord(value.source)) throw invalidCachedTitle(id)
-  const { source } = value
-  switch (source.kind) {
-    case 'fallback':
-    case 'user': break
-    case 'provider':
-      if (typeof source.provider !== 'string' || (source.model !== undefined
-        && (!isRecord(source.model) || typeof source.model.provider !== 'string' || typeof source.model.model !== 'string'))) {
-        throw invalidCachedTitle(id)
-      }
-      break
-    default: throw invalidCachedTitle(id)
-  }
-  return value as typeof value & SessionTitleSnapshot
-}
-
-function isSeq(value: unknown): boolean {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function headerBindings(

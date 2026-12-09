@@ -74,7 +74,7 @@ export interface Config extends SessionQueryConfig {
   /**
    * Dedicated document-key sidecar path, attached to the index connection so
    * per-session document lookups use an ordinary B-tree index while the
-   * main index file keeps the upstream schema. `:memory:` is supported.
+   * document-key lookup table stays out of the main index. `:memory:` is supported.
    * Defaults to `<path>.keys.db`, or `:memory:` when `path` is `:memory:`.
    * The sidecar is derived from the main index and rebuilt when stale.
    */
@@ -203,6 +203,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   private seenSource = false
   private worker?: SearchWorker
   private opening?: Promise<void>
+  private indexOpened = false
   private keyBuild?: Promise<void>
   private keysReady = false
   private closed = false
@@ -303,21 +304,11 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     identity: symbol, signal: AbortSignal | undefined, run: (worker: SearchWorker, epoch: number) => Promise<T>,
   ): Promise<T | undefined> {
     const { binding, worker } = this
-    const isCurrent = () => !this.closed && this.binding === binding
-    if (!isCurrent() || worker === undefined || !binding.reuseDisk || binding.source?.identity !== identity) return undefined
-    try {
-      await waitWithAbort(this.opening ?? Promise.resolve(), signal)
-      if (!isCurrent()) return undefined
-      await waitWithAbort(this.bind(binding), signal)
-      assertNotAborted(signal)
-      if (!isCurrent()) return undefined
-      const result = await waitWithAbort(run(worker, binding.epoch), signal)
-      return isCurrent() ? result : undefined
-    } catch (error: unknown) {
-      assertNotAborted(signal)
-      if (isCurrent()) throw error
-      return undefined
-    }
+    if (this.closed || !this.indexOpened || worker === undefined
+      || !binding.reuseDisk || binding.source?.identity !== identity) return undefined
+    await waitWithAbort(this.bind(binding), signal)
+    assertNotAborted(signal)
+    return waitWithAbort(run(worker, binding.epoch), signal)
   }
 
   private async refreshCorpus(binding: Binding, signal: AbortSignal | undefined): Promise<void> {
@@ -380,6 +371,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       const worker = this.worker
       this.opening = worker.call({ kind: 'open' }).then(async () => {
         this.keysReady = await worker.call({ kind: 'keys' })
+        this.indexOpened = true
       })
     }
     this.warm(this.binding)
@@ -520,15 +512,10 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         const command = { kind: 'stored', epoch, snapshot, reuseDisk } as const
         let result = await worker.call(command)
         if (result === 'needs-log') {
-          const before = await stat()
+          const log = await readColdSessionLog(source, id, signal)
+          const after = await stat()
           this.assertBinding(binding)
-          if (before?.revision !== snapshot.revision) result = 'changed'
-          else {
-            const log = await readColdSessionLog(source, id, signal)
-            const after = await stat()
-            this.assertBinding(binding)
-            result = after?.revision === snapshot.revision ? await worker.call({ ...command, log }) : 'changed'
-          }
+          result = after?.revision === snapshot.revision ? await worker.call({ ...command, log }) : 'changed'
         }
         session = this.ctx.sessions.get(id)
         if (result !== 'changed') break

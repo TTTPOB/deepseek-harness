@@ -49,6 +49,7 @@ const listingProbe = vi.hoisted(() => ({
   inFlight: 0,
   maxInFlight: 0,
   failures: new Map<string, Error>(),
+  directoryReads: new Map<string, number>(),
 }))
 
 const readTally = vi.hoisted(() => ({
@@ -120,7 +121,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
     }) as typeof actual.readFile,
     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
-      if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.readdir(...args))
+      if (listingProbe.active) {
+        const path = String(args[0])
+        listingProbe.directoryReads.set(path, (listingProbe.directoryReads.get(path) ?? 0) + 1)
+        return probeListingRead(path, () => actual.readdir(...args))
+      }
       if (String(args[0]) === readdirFailure.path && readdirFailure.error !== undefined) {
         throw readdirFailure.error
       }
@@ -2877,6 +2882,27 @@ describe('JsonlSessionPersistence listing concurrency', () => {
   async function directoriesOf(dir: string): Promise<string[]> {
     return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name))
   }
+
+  it('does not enumerate projects again for each id in a batch observation', async () => {
+    const persistence = listingCtx.sessionPersistence
+    const cwds = ['/many-a', '/many-b', '/many-c']
+    const headers = Array.from({ length: 9 }, (_, i) => meta(`many-${i}`, cwds[i % cwds.length]))
+    for (const header of headers) await writeLog(persistence, header, oneTurnLog())
+    await persistence.list()
+
+    const scan = async (ids: readonly SessionId[]) => {
+      listingProbe.directoryReads.clear()
+      const observe = await persistence.prepareStats!(ids)
+      const results = await Promise.all(ids.map(observe))
+      expect(results.map(result => result?.header.id)).toEqual(ids)
+      return listingProbe.directoryReads.get(listingRoot)
+    }
+    const ids = headers.map(header => header.id)
+    listingProbe.active = true
+    const small = await scan(ids.slice(0, cwds.length))
+    expect(small).toBeGreaterThan(0)
+    expect(await scan(ids)).toBe(small)
+  })
 
   it('observes a fresh revision after listing the project layout', async () => {
     const source = meta('fresh-batch-source', '/project-a')

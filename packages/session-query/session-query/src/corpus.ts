@@ -196,7 +196,7 @@ export class SessionCorpus {
       if (session === undefined) {
         unresolved.push(id)
       } else {
-        resolved.set(id, observeLiveTitle(session, foldTitle, signal))
+        resolved.set(id, observeLiveTitle(session, foldTitle))
       }
     }
     if (unresolved.length === 0) return orderedResults(ids, resolved)
@@ -221,7 +221,7 @@ export class SessionCorpus {
         if (current !== undefined || listed === undefined) {
           resolved.set(sessionId, current === undefined
             ? { sessionId, status: 'rejected', reason: notFound(sessionId) }
-            : observeLiveTitle(current, foldTitle, signal))
+            : observeLiveTitle(current, foldTitle))
           return
         }
         const cached = this._titles.get(sessionId)
@@ -237,7 +237,7 @@ export class SessionCorpus {
           signal?.throwIfAborted()
           const attached = this._ctx.sessions.get(sessionId)
           if (attached !== undefined) {
-            resolved.set(sessionId, observeLiveTitle(attached, foldTitle, signal))
+            resolved.set(sessionId, observeLiveTitle(attached, foldTitle))
             return
           }
           if (indexed !== undefined) {
@@ -251,19 +251,21 @@ export class SessionCorpus {
         signal?.throwIfAborted()
         const attached = this._ctx.sessions.get(sessionId)
         if (attached !== undefined) {
-          resolved.set(sessionId, observeLiveTitle(attached, foldTitle, signal))
+          resolved.set(sessionId, observeLiveTitle(attached, foldTitle))
           return
         }
         assertSessionHeadersCompatible(loaded.header, listed.header)
         const title = foldTitle(loaded.events)
         const backfill = index.backfill(sessionId, revision, identity, title)
-        if (backfill !== undefined) await backfill
-        signal?.throwIfAborted()
+        if (backfill !== undefined) {
+          await backfill
+          signal?.throwIfAborted()
+        }
         this._titles.set(sessionId, { identity, revision, title })
         const live = this._ctx.sessions.get(sessionId)
         resolved.set(sessionId, live === undefined
           ? observeTitle(loaded.header, title)
-          : observeLiveTitle(live, foldTitle, signal))
+          : observeLiveTitle(live, foldTitle))
       } catch (error: unknown) {
         if (signal?.aborted) signal.throwIfAborted()
         resolved.set(sessionId, { sessionId, status: 'rejected', reason: error })
@@ -292,7 +294,6 @@ export class SessionCorpus {
       }
     }
     /* v8 ignore stop */
-    signal?.throwIfAborted()
     return orderedResults(ids, resolved)
   }
 }
@@ -300,14 +301,11 @@ export class SessionCorpus {
 function observeLiveTitle(
   session: Session,
   foldTitle: (events: readonly SessionEvent[]) => Title,
-  signal?: AbortSignal,
 ): SessionTitleObservationResult {
   try {
-    signal?.throwIfAborted()
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     return observeTitle(session.header, foldTitle(session.snapshotEvents()))
   } catch (reason: unknown) {
-    signal?.throwIfAborted()
     return { sessionId: session.id, status: 'rejected', reason }
   }
 }
