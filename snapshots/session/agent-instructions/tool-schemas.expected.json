@@ -345,6 +345,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -374,6 +378,10 @@
           "prompt": {
             "type": "string",
             "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -986,6 +994,10 @@
             "prompt": {
               "type": "string",
               "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+            },
+            "permission_preset": {
+              "type": "string",
+              "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
             }
           },
           "required": [
@@ -1015,6 +1027,10 @@
             "prompt": {
               "type": "string",
               "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+            },
+            "permission_preset": {
+              "type": "string",
+              "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
             }
           },
           "required": [
