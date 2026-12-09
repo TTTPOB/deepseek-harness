@@ -216,10 +216,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Bound preset identity.',
       },
       {
-        signature: 'composeFrom(ctx: Context, parent: Context): string | undefined',
-        description: 'Join a child to the exact revision retained by its parent.',
+        signature: 'composeFrom(ctx: Context, parent: Context): string | Promise<string> | undefined',
+        description: 'Join a child to its parent\'s preset. A child placed in the parent\'s workspace joins the exact revision the parent retains; a child placed elsewhere mounts the same preset id in its own workspace, so it uses that workspace\'s composition.',
         parameters: [{ name: 'ctx', description: 'Child Agent context.' }, { name: 'parent', description: 'Parent Agent context.' }],
-        returns: 'Inherited preset id, or undefined in a preset-free composition.',
+        returns: 'Inherited preset id, the pending mount for a child in another workspace, or undefined in a preset-free composition.',
       },
       {
         signature: 'composedPreset(ctx: Context): string | undefined',

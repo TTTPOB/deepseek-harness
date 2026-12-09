@@ -364,12 +364,14 @@ export class AgentPresetRegistry extends TypertRemoteService {
     }
   }
 
-  /** Join a child to the exact revision retained by its parent.
+  /** Join a child to its parent's preset. A child placed in the parent's workspace joins the
+   * exact revision the parent retains; a child placed elsewhere mounts the same preset id in its
+   * own workspace, so it uses that workspace's composition.
    * @param ctx Child Agent context.
    * @param parent Parent Agent context.
-   * @returns Inherited preset id, or undefined in a preset-free composition.
+   * @returns Inherited preset id, the pending mount for a child in another workspace, or undefined in a preset-free composition.
    */
-  composeFrom(ctx: Context, parent: Context): string | undefined {
+  composeFrom(ctx: Context, parent: Context): string | Promise<string> | undefined {
     const generation = this.generationFor(parent)
     if (generation === undefined) {
       if (parent.get('agentPresets')?.composedPreset(parent) !== undefined) {
@@ -382,7 +384,9 @@ export class AgentPresetRegistry extends TypertRemoteService {
     if (key === undefined) throw new Error('Child preset binding requires a scope')
     const binding = this.bindings.get(key)
     if (binding?.generation !== undefined) throw new Error('Child already joined a preset')
-    if (binding?.placement?.key !== generation.workspace) throw new Error('Cannot inherit a preset across workspaces')
+    if (binding?.placement?.key !== generation.workspace) {
+      return this.mount(ctx, generation.mount.presetId).then(({ id }) => id)
+    }
     if (binding !== undefined) {
       binding.parent.rebind(generation.key)
       binding.generation = generation

@@ -645,12 +645,14 @@ place(ctx: Context, placement: PresetPlacement): void
  */
 async mount(ctx: Context, id?: string): Promise<AgentPreset>
 
-/** Join a child to the exact revision retained by its parent.
+/** Join a child to its parent's preset. A child placed in the parent's workspace joins the
+ * exact revision the parent retains; a child placed elsewhere mounts the same preset id in its
+ * own workspace, so it uses that workspace's composition.
  * @param ctx Child Agent context.
  * @param parent Parent Agent context.
- * @returns Inherited preset id, or undefined in a preset-free composition.
+ * @returns Inherited preset id, the pending mount for a child in another workspace, or undefined in a preset-free composition.
  */
-composeFrom(ctx: Context, parent: Context): string | undefined
+composeFrom(ctx: Context, parent: Context): string | Promise<string> | undefined
 
 /** Read the preset a live Agent uses.
  * @param ctx Agent context.

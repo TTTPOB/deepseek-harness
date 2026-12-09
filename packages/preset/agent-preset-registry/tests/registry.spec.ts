@@ -22,8 +22,6 @@ describe('workspace placement', () => {
     const first = createScope(ctx, {})
     const second = createScope(ctx, {})
     const child = createScope(ctx, {})
-    const foreign = createScope(ctx, {})
-    const unplaced = createScope(ctx, {})
     const order: number[] = []
     const place = (agent: typeof first, root: typeof workspace) => ctx.agentPresets.place(agent.ctx, {
       key: scopeOf(root.ctx)!, ctx: root.ctx, release: async () => { order.push(ctx.agentPresets.inspectCompositions().length) },
@@ -31,14 +29,11 @@ describe('workspace placement', () => {
     place(first, workspace)
     place(second, workspace)
     place(child, workspace)
-    place(foreign, other)
     expect(scopeParentOf(scopeOf(first.ctx)!)).toBe(scopeOf(workspace.ctx))
     await ctx.agentPresets.mount(first.ctx)
     await ctx.agentPresets.mount(second.ctx)
     expect(scopeParentOf(scopeOf(first.ctx)!)).toBe(scopeParentOf(scopeOf(second.ctx)!))
     expect(ctx.agentPresets.composeFrom(child.ctx, first.ctx)).toBe('standard')
-    expect(() => ctx.agentPresets.composeFrom(foreign.ctx, first.ctx)).toThrow(/across workspaces/)
-    expect(() => ctx.agentPresets.composeFrom(unplaced.ctx, first.ctx)).toThrow(/across workspaces/)
     expect(ctx.agentPresets.inspectCompositions()).toHaveLength(1)
     await first.dispose()
     await second.dispose()
@@ -46,10 +41,28 @@ describe('workspace placement', () => {
     await child.dispose()
     expect(ctx.agentPresets.inspectCompositions()).toEqual([])
     expect(order).toEqual([1, 1, 0])
-    await foreign.dispose()
-    await unplaced.dispose()
     await workspace.dispose()
     await other.dispose()
+  })
+
+  it('mounts the parent preset in the workspace of a child placed elsewhere', async () => {
+    const ctx = await setup()
+    await declare(ctx, contribution('standard'))
+    await declare(ctx, contribution('research'))
+    const home = createScope(ctx, {})
+    const away = createScope(ctx, {})
+    const parent = createScope(ctx, {})
+    const child = createScope(ctx, {})
+    for (const [agent, workspace] of [[parent, home], [child, away]] as const) {
+      ctx.agentPresets.place(agent.ctx, { key: scopeOf(workspace.ctx)!, ctx: workspace.ctx, release: async () => {} })
+    }
+    await ctx.agentPresets.mount(parent.ctx, 'research')
+    await expect(ctx.agentPresets.composeFrom(child.ctx, parent.ctx)).resolves.toBe('research')
+    expect(ctx.agentPresets.composedPreset(child.ctx)).toBe('research')
+    const generation = scopeParentOf(scopeOf(child.ctx)!)!
+    expect(generation).not.toBe(scopeParentOf(scopeOf(parent.ctx)!))
+    expect(scopeParentOf(generation)).toBe(scopeOf(away.ctx))
+    for (const scope of [child, parent, home, away]) await scope.dispose()
   })
 
   it('isolates concurrent mounts by workspace and keeps cold reads independent', async () => {

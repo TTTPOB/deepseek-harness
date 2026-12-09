@@ -53,7 +53,7 @@ Web 内置定义来自 `dsh-web-app` bundle。定义使用普通插件行；注�
 <details>
 <summary>实现细节 — 点击展开</summary>
 
-声明在 Agent 或临时历史读取首次使用时惰性挂载。`place(agentCtx, { key, ctx, release })` 在未发布的 setup 中接收 workspace lease；key 与 ctx 标识其作用域。同一 workspace 的 Agent 共享当前代际，子级继承父级保留的精确代际；跨 workspace 继承会被拒绝。更新或移除声明不影响已有绑定。最后一个绑定释放时，先销毁代际，再释放 workspace lease；之后挂载会创建新树。冷读取使用独立的注册表作用域。插件注册继承 preset scope，Agent scope 的父链接决定可见性。
+声明在 Agent 或临时历史读取首次使用时惰性挂载。`place(agentCtx, { key, ctx, release })` 在未发布的 setup 中接收 workspace lease；key 与 ctx 标识其作用域。同一 workspace 的 Agent 共享当前代际，与父级同 workspace 的子级继承父级保留的精确代际；放在其他 workspace 的子级在该 workspace 中按父级的 preset id 挂载，使用该 workspace 的组合和 preset 当前修订。更新或移除声明不影响已有绑定。最后一个绑定释放时，先销毁代际，再释放 workspace lease；之后挂载会创建新树。冷读取使用独立的注册表作用域。插件注册继承 preset scope，Agent scope 的父链接决定可见性。
 
 preset 的服务提供方及其消费方必须共享同一个 `cordis:group` 隔离 realm。条目局部隔离不会沿 Agent 注册 scope 传播：组外的普通 Context 查找（包括 `agent.ctx`）仍选择 Host realm。`agentPresets.serviceFor()` 显式检查保留的组合，不改变普通服务查找。
 

@@ -178,12 +178,13 @@ export const SUBAGENT_DELEGATION_CONTEXT
 /**
  * Compose a child before publication and restore historical descriptor overrides.
  * Explicit selection mounts the named preset. Omission joins a supplied creator's
- * current generation; a restored child without a saved preset uses host composition.
+ * current generation, or mounts the creator's preset in the child's own workspace when
+ * its working directory places it elsewhere; a restored child without a saved preset uses host composition.
  * Registrations belong to the child's scope.
  * @param childCtx - the child agent's scoped creation context.
  * @param parent - creator for fresh delegation; absent during target-only restoration.
  * @param composition - independent preset and any overrides read from a historical descriptor.
- * @returns A promise when mounting an independent preset; otherwise completes synchronously.
+ * @returns A promise when mounting a preset; otherwise completes synchronously.
  */
 export function applyChildComposition(
   childCtx: Context,
@@ -199,7 +200,12 @@ export function applyChildComposition(
       applyChildOverrides(childCtx, composition)
     })
   }
-  if (parent !== undefined) childCtx.get('agentPresets')?.composeFrom(childCtx, parent.ctx)
+  const inherited = parent === undefined ? undefined : childCtx.get('agentPresets')?.composeFrom(childCtx, parent.ctx)
+  if (inherited instanceof Promise) {
+    return inherited.then(() => {
+      applyChildOverrides(childCtx, composition)
+    })
+  }
   applyChildOverrides(childCtx, composition)
 }
 
