@@ -99,7 +99,7 @@ type MaterializeInputs = MaterializeBase & (
       meta: NonNullable<CreateAgentOptions['meta']>
       /** Exact parent-log prefix length inside {@link seed}. */
       inheritedEventCount: SessionLogOffset
-      /** Policy captured at delegation: the parent's sandbox override plus the approval pin. */
+      /** Sandbox mode, preset identity, and approval pin captured at delegation. */
       delegatedPolicies: DelegatedPolicyOverrides
       /** Child-owned composition record appended after the inherited marker. */
       descriptor: SubagentDescriptorData
@@ -351,7 +351,7 @@ export class SubagentManager {
       })
       // Capture before the first await: a later parent switch belongs to the
       // parent's future, not to this child.
-      const delegatedPolicies = captureDelegatedPolicyOverrides(parent)
+      const delegatedPolicies = captureDelegatedPolicyOverrides(parent, spec.permissionPreset)
 
       const cwd = await this.resolveDirectory(spec, signal)
       const prepared = await prepare({
@@ -432,6 +432,9 @@ export class SubagentManager {
   ): Promise<SubagentActivation> {
     const { delivery, name: requestedName, parent } = spec
     this.assertAdmitting(parent)
+    if (spec.permissionPreset !== undefined) {
+      throw new SubagentError('permission presets are not translated for external subagents', 'UNSUPPORTED_CAPABILITY')
+    }
     const ancestry = this.ancestryForChild(parent)
     if (delivery === 'caller' && requestedName !== undefined) {
       throw new SubagentError('agent names require a cataloged child; caller-delivered external runs are not cataloged', 'UNSUPPORTED_CAPABILITY')
@@ -454,7 +457,7 @@ export class SubagentManager {
     reservation: SiblingNameReservation | undefined,
     path: string | undefined,
   ): Promise<SubagentActivation> {
-    const { provider, delivery, childId: _childId, name: _name, ...request } = spec
+    const { provider, delivery, childId: _childId, name: _name, permissionPreset: _permissionPreset, ...request } = spec
     const parent = request.parent
     return this.trackStartup(ancestry.root, spec.signal, async (signal) => {
       let activation: Activation | undefined

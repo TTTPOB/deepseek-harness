@@ -233,6 +233,10 @@ export function apply(ctx: Context, config: Config): void {
           required: true,
           description: wording.promptDescription,
         },
+        permission_preset: {
+          type: 'string',
+          description: 'Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled.',
+        },
         ...presets.choices === undefined ? {} : {
           agent_preset: {
             type: 'string' as const,
@@ -318,6 +322,7 @@ export function apply(ctx: Context, config: Config): void {
           prompt: [{ type: 'text', text: args.prompt }] as ContentBlock[],
           parent,
           ...agentPreset === undefined ? {} : { agentPreset },
+          ...args.permission_preset === undefined ? {} : { permissionPreset: args.permission_preset },
           ...requestedChildAgentOptions !== undefined ? { agentOptions: requestedChildAgentOptions } : {},
           ...maxDepth !== undefined ? { maxDepth } : {},
         }

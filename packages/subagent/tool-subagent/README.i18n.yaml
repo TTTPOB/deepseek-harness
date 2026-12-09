@@ -26,6 +26,9 @@
 /deepseek-ai-dsh-tool-subagent/use-this-package/selecting-a-child-preset:
   en: e28a206c65151ec0
   zh: 6367139263746f6f
+/deepseek-ai-dsh-tool-subagent/use-this-package/selecting-a-child-permission-preset:
+  en: e8463f4fe987d320
+  zh: f597a82104938639
 /deepseek-ai-dsh-tool-subagent/use-this-package/selecting-a-child-llm:
   en: 60f7e2cf330e7d86
   zh: 5086e6c62df65b3b
@@ -57,11 +60,11 @@
   en: e4c7376d4f29dbd5
   zh: 6b7a9eaf69c9ea53
 /deepseek-ai-dsh-tool-subagent/model-experience/tool-schema/what-the-model-sees:
-  en: 68befd517e6874fb
-  zh: 823c6fc65eadd9a2
+  en: bdb7f4db3c916d3b
+  zh: 266e004af756421c
 /deepseek-ai-dsh-tool-subagent/model-experience/tool-schema/token-effect:
-  en: b36081ab5c06241f
-  zh: 1e784317ee1fb381
+  en: be4e204c45ddca61
+  zh: c5a099264676c289
 /deepseek-ai-dsh-tool-subagent/model-experience/tool-schema/kv-cache-effect:
   en: 5697c49cb84fb2a4
   zh: b2b8464d3cbabfa5
@@ -132,8 +135,8 @@
   en: f5d5f97a153f7c70
   zh: 3d6bc05b9eadfbc2
 /deepseek-ai-dsh-tool-subagent/known-limitations-and-deferred-work:
-  en: daa21df80355bdf1
-  zh: 3821c51880b3a900
+  en: cde310b14a9701ac
+  zh: 9070aa7d866d3e40
 /deepseek-ai-dsh-tool-subagent/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

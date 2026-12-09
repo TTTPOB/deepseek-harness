@@ -219,12 +219,9 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
 
 /** Policy seeded onto a child session's log at the delegation boundary. */
 export interface DelegatedPolicyOverrides {
-  /**
-   * The parent's current preset identity when it runs in Auto or Full access;
-   * the child keeps it under the pinned `never` approval policy.
-   */
-  readonly permissionPreset: 'auto' | 'danger-full-access' | undefined
-  /** The parent session's explicit sandbox-mode override, or `undefined` without one. */
+  /** The requested preset identity, or the parent's current Auto or Full access identity when inherited. */
+  readonly permissionPreset: string | undefined
+  /** The requested preset's sandbox mode or the parent session's explicit override, when present. */
   readonly sandboxMode: SandboxMode | undefined
   /**
    * `'never'` whenever the approval capability is composed, `undefined`
@@ -234,24 +231,50 @@ export interface DelegatedPolicyOverrides {
   readonly approvalPolicy: 'never' | undefined
 }
 
+const SANDBOX_MODE_RANK: Record<SandboxMode, number> = {
+  'read-only': 0,
+  'workspace-write': 1,
+  'danger-full-access': 2,
+}
+
 /**
- * Capture the permission state to seed into one delegation. Call synchronously before
- * the child start's first await: a later parent switch belongs to the
- * parent's future, not to this child. Auto and Full access identities are
- * inherited only through the in-process DSH path so either can replace a stale
- * same-bundle fork value. Only the parent session's explicit sandbox override
- * is captured — never deployment defaults or one-shot grants — and the approval
- * policy is pinned to `'never'` regardless of the parent's own policy.
+ * Capture the permission state to seed into one local delegation before its first await.
+ * Without a request, inherit the parent's explicit mode and its Auto or Full access identity.
+ * Deployment defaults only count toward the ceiling, and per-call grants never count.
  * @param parent - the delegating parent agent.
- * @returns the sandbox override (or `undefined` without one) and the approval pin.
+ * @param requestedPreset - a configured preset to take the sandbox mode from, excluding Auto.
+ * @returns the sandbox override, preset identity, and approval pin when approval is composed.
+ * @throws when the preset is unavailable, lacks a sandbox policy to enforce it, or exceeds the parent's effective mode.
  */
-export function captureDelegatedPolicyOverrides(parent: Agent): DelegatedPolicyOverrides {
-  const preset = parent.ctx.get('permissionPresets')?.current(parent.session)
-  return {
-    permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
-    sandboxMode: parent.ctx.get('sandboxPolicy')?.overrideOf(parent.session),
-    approvalPolicy: parent.ctx.get('approval') === undefined ? undefined : 'never',
+export function captureDelegatedPolicyOverrides(parent: Agent, requestedPreset?: string): DelegatedPolicyOverrides {
+  const presets = parent.ctx.get('permissionPresets')
+  const sandboxPolicy = parent.ctx.get('sandboxPolicy')
+  const approvalPolicy = parent.ctx.get('approval') === undefined ? undefined : 'never'
+  if (requestedPreset === undefined) {
+    const preset = presets?.current(parent.session)
+    return {
+      permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
+      sandboxMode: sandboxPolicy?.overrideOf(parent.session),
+      approvalPolicy,
+    }
   }
+
+  if (requestedPreset === 'auto' || !presets?.names.includes(requestedPreset)) {
+    const allowed = presets?.names.filter(name => name !== 'auto').join(', ') || '(none)'
+    throw new SubagentError(`permission preset "${requestedPreset}" is not available for delegation (allowed: ${allowed})`, 'INVALID_PERMISSION_PRESET')
+  }
+  if (sandboxPolicy === undefined) {
+    throw new SubagentError('delegating with a permission preset requires sandbox policy', 'UNSUPPORTED_CAPABILITY')
+  }
+  const { sandbox: sandboxMode } = presets.resolve(requestedPreset)
+  const parentMode = sandboxPolicy.overrideOf(parent.session) ?? sandboxPolicy.defaultMode
+  if (SANDBOX_MODE_RANK[sandboxMode] > SANDBOX_MODE_RANK[parentMode]) {
+    throw new SubagentError(
+      `permission preset "${requestedPreset}" uses sandbox mode "${sandboxMode}", above the parent's effective mode "${parentMode}"`,
+      'PERMISSION_PRESET_EXCEEDS_PARENT',
+    )
+  }
+  return { permissionPreset: requestedPreset, sandboxMode, approvalPolicy }
 }
 
 /**

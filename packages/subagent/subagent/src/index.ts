@@ -263,6 +263,9 @@ export class SubagentRuntime extends TypertRemoteService {
    * @returns identities, execution result, and exact-activation disposal. A reserved
    * childId requires a local backend and guarantees an accepted messageId.
    * @throws PROVIDER_CHANGED if the selected provider is removed or replaced before dispatch.
+   * @throws INVALID_PERMISSION_PRESET for unknown names or Auto, PERMISSION_PRESET_EXCEEDS_PARENT for a mode above
+   * the parent's effective mode, or UNSUPPORTED_CAPABILITY for an external provider or missing sandbox policy.
+   * No child starts in these cases.
    */
   async startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
     const provider = this.expectProvider(spec.provider)

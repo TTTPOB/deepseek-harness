@@ -107,6 +107,7 @@ describe('dsh-tool-subagent', () => {
       'cwd',
       'description',
       'name',
+      'permission_preset',
       'prompt',
     ])
     expect(schema!.description).not.toContain('job_output')
@@ -718,6 +719,21 @@ describe('dsh-tool-subagent local activation', () => {
     await child!.whenIdle()
     expect(child!.session.requestHeader()?.config.reasoningEffort).toBe(effort ?? 'low')
     expect(parent.options.reasoningEffort).toBe('high')
+  })
+
+  it('forwards the permission preset from both delegation tool names to startup validation', async () => {
+    const { ctx, parent } = await continuableSetup()
+    await ctx.plugin(tool, { provider: 'spawn', toolName: 'subagent_fork' })
+
+    for (const name of ['subagent', 'subagent_fork']) {
+      const result = await executeToolFixture(ctx, {
+        signal: testToolSignal, callId: ToolCallId(name), name, agent: parent,
+        arguments: { description: 'review code', prompt: 'review the module', permission_preset: 'not-configured' },
+      })
+      expect(result.isError).toBe(true)
+      expect(result.error?.info).toEqual({ name: 'SubagentError', code: 'INVALID_PERMISSION_PRESET' })
+    }
+    expect(ctx.sessionProjections.snapshot(parent.session).values.subagentCatalog).toEqual([])
   })
 
   it('classifies local activations concurrency-safe', async () => {

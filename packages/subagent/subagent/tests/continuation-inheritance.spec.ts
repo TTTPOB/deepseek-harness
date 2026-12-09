@@ -20,6 +20,7 @@ import SandboxPolicyService, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-p
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import PermissionPresetService, { type PresetSpec } from '@deepseek-ai/dsh-permission-presets'
 import { subagentManager } from './manager-internals.ts'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -38,25 +39,44 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-/** Boot the continuable stack plus both policy services the manager consumes opportunistically. */
-async function setup(script: Script) {
+const permissionPresets = {
+  audit: { sandbox: 'read-only', approval: 'ask' },
+  edit: { sandbox: 'workspace-write', approval: 'ask' },
+  administer: { sandbox: 'danger-full-access', approval: 'never' },
+} satisfies Record<string, PresetSpec>
+
+/** Boot the continuable stack, optionally with the permission preset plugin. */
+async function setup(script: Script, { mode = 'workspace-write', withPresets = false }: {
+  mode?: PresetSpec['sandbox']
+  withPresets?: boolean
+} = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
   const root = mkdtempSync(join(tmpdir(), 'dsh-continuation-inherit-'))
   roots.push(root)
   await ctx.plugin(JsonlSessionPersistence, { root })
-  await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: root })
+  await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: root })
   await ctx.plugin(ApprovalService)
+  if (withPresets) {
+    ctx.provide('shell', {
+      sandboxMode: mode,
+      resolve() { throw new Error('delegation policy tests do not execute shell commands') },
+      run() { throw new Error('delegation policy tests do not execute shell commands') },
+      start() { throw new Error('delegation policy tests do not execute shell commands') },
+    })
+    await ctx.plugin(PermissionPresetService, { presets: permissionPresets, defaultPreset: 'edit' })
+  }
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
-  ctx.llm.registerAdapter(['mock'], new MockAdapter(script))
+  const adapter = new MockAdapter(script)
+  ctx.llm.registerAdapter(['mock'], adapter)
   const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
-  return { ctx, parent }
+  return { ctx, parent, adapter }
 }
 
 function startSpec(parent: Agent, provider = 'spawn') {
@@ -86,6 +106,132 @@ function foldedSandboxMode(ctx: Context, id: SessionId, events: readonly Session
 function foldedApprovalPolicy(ctx: Context, id: SessionId, events: readonly SessionEvent[]): unknown {
   return ctx.approval.overrideOf(Session.create(id, events))
 }
+
+describe('requested delegation permission presets', () => {
+  it('rejects a preset above the captured parent override before publishing or starting a child', async () => {
+    const { ctx, parent, adapter } = await setup([], { mode: 'danger-full-access', withPresets: true })
+    const published: string[] = []
+    ctx.on('session/created', () => { published.push('session') })
+    ctx.on('agent/created', () => { published.push('agent') })
+    ctx.on('subagent/start', () => { published.push('activation') })
+
+    const starting = ctx.subagents.startActivation({
+      ...startSpec(parent), delivery: 'caller', permissionPreset: 'administer',
+    })
+    setSandboxMode(parent.session, 'danger-full-access')
+    const parentEvents = parent.session.snapshotEvents()
+
+    await expect(starting).rejects.toMatchObject({
+      code: 'PERMISSION_PRESET_EXCEEDS_PARENT',
+      message: expect.stringMatching(/"administer".*"danger-full-access".*"workspace-write"/),
+    })
+    expect(published).toEqual([])
+    expect(parent.session.snapshotEvents()).toEqual(parentEvents)
+    expect(adapter.requests).toEqual([])
+  })
+
+  it.each([
+    { mode: 'workspace-write', allowed: true },
+    { mode: 'read-only', allowed: false },
+  ] as const)('uses the deployment default $mode when the parent has no override', async ({ mode, allowed }) => {
+    const { ctx, parent } = await setup([textResponse('child done')], { mode })
+    // The real preset plugin pins an override at Agent creation. Supply just its
+    // catalog reader to exercise a parent with no explicit mode.
+    ctx.provide('permissionPresets', {
+      names: ['edit'],
+      resolve: () => permissionPresets.edit,
+    } as never)
+    expect(ctx.sandboxPolicy.overrideOf(parent.session)).toBeUndefined()
+
+    const starting = ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller', permissionPreset: 'edit' })
+    if (!allowed) {
+      await expect(starting).rejects.toMatchObject({
+        code: 'PERMISSION_PRESET_EXCEEDS_PARENT',
+        message: expect.stringMatching(/"edit".*"workspace-write".*"read-only"/),
+      })
+      return
+    }
+    const started = await starting
+    await started.result
+    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe(permissionPresets.edit.sandbox)
+  })
+
+  it('records only the configured sandbox, preset identity, and the child approval pin', async () => {
+    const { ctx, parent } = await setup([textResponse('child done')], { withPresets: true })
+    ctx.permissionPresets.set(parent.session, 'administer')
+
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller', permissionPreset: 'audit' })
+    await started.result
+    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
+
+    expect(loaded.events.filter(event =>
+      event.type === 'sandbox/mode' || event.type === 'approval/policy' || event.type === 'permission/preset',
+    )).toMatchObject([
+      { type: 'sandbox/mode', data: { mode: permissionPresets.audit.sandbox, source: 'delegation' } },
+      { type: 'approval/policy', data: { policy: 'never', source: 'delegation' } },
+      { type: 'permission/preset', data: { preset: 'audit' } },
+    ])
+    expect(foldedApprovalPolicy(ctx, started.childId, loaded.events)).toBe('never')
+  })
+
+  it.each(['missing', 'auto'])('rejects %s and lists only configured names even when Auto is live', async (permissionPreset) => {
+    const { ctx, parent } = await setup([], { withPresets: true })
+    ctx.permissionPresets.set(parent.session, 'administer')
+    ctx.permissionPresets.registerAuto(() => {})
+
+    await expect(ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller', permissionPreset })).rejects.toMatchObject({
+      code: 'INVALID_PERMISSION_PRESET',
+      message: `permission preset "${permissionPreset}" is not available for delegation (allowed: ${Object.keys(permissionPresets).join(', ')})`,
+    })
+  })
+
+  it('checks a grandchild preset against the fork child’s mode, not the inherited mode', async () => {
+    const { ctx, parent, adapter } = await setup([textResponse('parent turn'), 'hang', textResponse('grandchild done')], { withPresets: true })
+    ctx.permissionPresets.set(parent.session, 'administer')
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'parent work' }], source: { kind: 'user' } }))
+    await parent.whenIdle()
+
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent, 'fork'), delivery: 'caller', permissionPreset: 'audit' })
+    try {
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(2) })
+      const fork = ctx.agents.get(started.childId)
+      if (fork === undefined) throw new Error('expected a live fork child')
+      expect(fork.session.inheritedEventCount).toBeGreaterThan(0)
+      expect(fork.session.snapshotEvents().filter(event => event.type === 'sandbox/mode').slice(-2)).toMatchObject([
+        { data: { mode: permissionPresets.administer.sandbox } },
+        { data: { mode: permissionPresets.audit.sandbox, source: 'delegation' } },
+      ])
+
+      await expect(ctx.subagents.startActivation({
+        ...startSpec(fork), delivery: 'caller', permissionPreset: 'edit',
+      })).rejects.toMatchObject({ code: 'PERMISSION_PRESET_EXCEEDS_PARENT' })
+      const grandchild = await ctx.subagents.startActivation({ ...startSpec(fork), delivery: 'caller', permissionPreset: 'audit' })
+      expect((await grandchild.result).stopReason).toBe('completed')
+    } finally {
+      await started.dispose()
+    }
+  })
+
+  it('rejects an explicit permission preset before starting an external backend', async () => {
+    const { ctx, parent } = await setup([], { withPresets: true })
+    const start = vi.fn(() => { throw new Error('unexpected provider startup') })
+    ctx.subagents.registerProvider({
+      name: 'external',
+      capabilities: { agentPreset: false, agentOptions: false, depthLimit: false, outputSchema: false },
+      inheritsParentContext: false,
+      start,
+    })
+
+    await expect(ctx.subagents.startActivation({
+      ...startSpec(parent, 'external'), delivery: 'caller', permissionPreset: 'audit',
+    })).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'permission presets are not translated for external subagents',
+    })
+    expect(start).not.toHaveBeenCalled()
+  })
+})
 
 describe('continuable policy inheritance', () => {
   it.each(['auto', 'danger-full-access'] as const)(

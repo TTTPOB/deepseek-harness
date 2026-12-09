@@ -31,6 +31,8 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
   readonly label: string
+  /** Configured permission preset for a local child; only its sandbox mode applies, within the parent's effective mode. */
+  readonly permissionPreset?: string
   /**
    * Requested name, unique among the parent's children: 1–32 lower-case
    * letters, digits, or hyphens starting with a letter, other than `lead`.
