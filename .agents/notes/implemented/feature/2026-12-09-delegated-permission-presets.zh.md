@@ -53,7 +53,7 @@ Status: implemented
 - 父 agent 无需用户参与就能启动权限更窄的子 agent。放宽权限仍须用户切换父 agent 的预设；把父 agent 切回去，不影响已经启动的子 agent。
 - 沙箱模式仍只有三档。需要写包管理器缓存的子 agent 仍需 `danger-full-access`。
 - 子 agent 的预设没有锁定。用户在子会话里执行 `/permission` 仍能修改它。
-- 本地子 agent 解析后的 `cwd` 记录为 workspace-write 根目录，fork 也一样。若双方都是 `workspace-write`，此目录必须位于直接父 agent 的工作区或部署配置的额外可写根目录内。仅对当前 Session 生效的授权会过期，不能成为子会话记录中的根目录。父 agent 有完全访问权限或子 agent 为只读时，不受这一目录限制。
+- 本地子 agent 解析后的 `cwd` 记录为 workspace-write 根目录，fork 也一样。若双方都是 `workspace-write`，此目录必须位于直接父 agent 的工作区或部署配置的额外可写根目录内。仅对当前 Session 生效的授权会过期，不能成为子会话记录中的根目录。父 agent 有完全访问权限或子 agent 为只读时，不受这一目录限制。目录使子 agent 落在其他工作区时，子 agent 在那里挂载父 agent 的 agent 预设（[跨工作区子 agent 的预设](../architecture/2026-12-10-cross-workspace-child-presets.zh.md)）。
 - 由于子 agent 的审批固定为 `never`，当所选预设的审批策略不是 `never` 时，子会话推导出的预设标签可能与请求的名称不同。记录的沙箱模式不受影响。
 
 ## 测试

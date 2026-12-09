@@ -53,7 +53,7 @@ The ceiling is always the immediate parent's effective mode. A fork child starte
 - The parent agent can start narrower children without user involvement. Widening still requires the user to switch the parent's preset, and switching the parent back does not affect children that were already started.
 - Only the three sandbox modes exist. A child that needs a package-manager cache to be writable still needs `danger-full-access`.
 - A child's preset is not locked. A user who runs `/permission` in the child session can still change it.
-- A local child's resolved `cwd` is its recorded workspace-write root, including on a fork. If both modes are `workspace-write`, this directory must be inside the immediate parent's workspace or a deployment-configured additional writable root. Session-local grants expire and cannot become a child's recorded root. A full-access parent or a read-only child does not impose that directory restriction.
+- A local child's resolved `cwd` is its recorded workspace-write root, including on a fork. If both modes are `workspace-write`, this directory must be inside the immediate parent's workspace or a deployment-configured additional writable root. Session-local grants expire and cannot become a child's recorded root. A full-access parent or a read-only child does not impose that directory restriction. A child whose directory places it in another workspace mounts the parent's agent preset there ([cross-workspace child presets](../architecture/2026-12-10-cross-workspace-child-presets.md)).
 - Because the child's approval is pinned to `never`, the preset label derived for a child session can differ from the requested name when that preset's approval policy is not `never`. The recorded sandbox mode is unaffected.
 
 ## Testing

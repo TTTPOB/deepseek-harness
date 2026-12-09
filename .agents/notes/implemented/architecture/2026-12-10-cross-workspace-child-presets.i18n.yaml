@@ -1,0 +1,22 @@
+# Bilingual-pair consistency record for 2026-12-10-cross-workspace-child-presets.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-10-cross-workspace-child-presets.md
+/agent-note-children-placed-in-another-workspace-mount-the-parent-s-preset:
+  en: 5d1b144449ea446c
+  zh: 26e0fe3fe7d1fb3f
+/agent-note-children-placed-in-another-workspace-mount-the-parent-s-preset/problem:
+  en: 79d8245d32621c7f
+  zh: 6efbe4a239e6e97e
+/agent-note-children-placed-in-another-workspace-mount-the-parent-s-preset/decision:
+  en: a6c02d9cac9b56fb
+  zh: 4230a0bfa88bc513
+/agent-note-children-placed-in-another-workspace-mount-the-parent-s-preset/alternatives-considered:
+  en: dc4a470de6cc6bbc
+  zh: 25e7659757c08e96
+/agent-note-children-placed-in-another-workspace-mount-the-parent-s-preset/consequences:
+  en: 9277e75fa23e444f
+  zh: ebbcab58e16ac4b2
+/agent-note-children-placed-in-another-workspace-mount-the-parent-s-preset/testing:
+  en: 7bdee17931c9129f
+  zh: 978475ef425d510b
