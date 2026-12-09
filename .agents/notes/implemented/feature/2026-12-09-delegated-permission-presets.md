@@ -23,6 +23,7 @@ Every rejection happens before the child is published or started:
 |---|---|
 | `INVALID_PERMISSION_PRESET` | The name is unknown or is `auto`; the message lists the names that are allowed |
 | `PERMISSION_PRESET_EXCEEDS_PARENT` | The preset's sandbox mode is above the parent's effective mode; the message names both modes |
+| `CWD_OUTSIDE_PARENT_WORKSPACE` | Both agents use `workspace-write` and the child's `cwd` cannot be resolved inside any parent writable root |
 | `UNSUPPORTED_CAPABILITY` | The provider is external, or no sandbox policy service is composed |
 
 ### External subagents
@@ -52,9 +53,9 @@ The ceiling is always the immediate parent's effective mode. A fork child starte
 - The parent agent can start narrower children without user involvement. Widening still requires the user to switch the parent's preset, and switching the parent back does not affect children that were already started.
 - Only the three sandbox modes exist. A child that needs a package-manager cache to be writable still needs `danger-full-access`.
 - A child's preset is not locked. A user who runs `/permission` in the child session can still change it.
-- A child's absolute `cwd` remains its `workspace-write` root, so a child can write outside the parent's workspace under the same mode. This behavior predates the parameter.
+- A local child's resolved `cwd` is its recorded workspace-write root, including on a fork. If both modes are `workspace-write`, this directory must be inside the immediate parent's workspace or a deployment-configured additional writable root. Session-local grants expire and cannot become a child's recorded root. A full-access parent or a read-only child does not impose that directory restriction.
 - Because the child's approval is pinned to `never`, the preset label derived for a child session can differ from the requested name when that preset's approval policy is not `never`. The recorded sandbox mode is unaffected.
 
 ## Testing
 
-[continuation-inheritance.spec.ts](../../../../packages/subagent/subagent/tests/continuation-inheritance.spec.ts) covers rejection above the parent's mode before any child is published, the recorded sandbox mode, preset identity, and approval pin, a grandchild of a fork child checked against the fork child's mode, and rejection for an external backend. [tool-subagent.spec.ts](../../../../packages/subagent/tool-subagent/tests/tool-subagent.spec.ts) covers forwarding from both delegation tool names. Recorded-session snapshots pin the `permission_preset` schema of both tools.
+[continuation-inheritance.spec.ts](../../../../packages/subagent/subagent/tests/continuation-inheritance.spec.ts) covers rejection above the parent's mode before any child is published, the recorded sandbox mode, preset identity, and approval pin, a grandchild of a fork child checked against the fork child's mode, and rejection for an external backend. [tool-subagent.spec.ts](../../../../packages/subagent/tool-subagent/tests/tool-subagent.spec.ts) covers forwarding from both delegation tool names. Recorded-session snapshots pin the `permission_preset` schema of both tools. [working-directory.spec.ts](../../../../packages/subagent/subagent/tests/working-directory.spec.ts) covers the resolved sandbox root, early directory rejection, the parent's additional roots, and preservation across cold resume.

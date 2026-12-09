@@ -2236,7 +2236,7 @@ Delegate a self-contained task to a subagent (a separate agent that works in its
   "properties": {
     "cwd": {
       "type": "string",
-      "description": "Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent."
+      "description": "Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. Under workspace-write, the child can modify files only inside this directory; if you are also under workspace-write, it must be inside your own writable area."
     },
     "description": {
       "type": "string",

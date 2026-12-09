@@ -8,7 +8,7 @@ The unified activation API manages local conversations and external executions. 
 
 Every backend uses startActivation. Capability flags validate request options; prepareContinuable selects local Agent creation, while start selects one external execution. The model-facing tool uses parent delivery. Workflow and code mode consumers can await caller results without injecting another parent message. Historical children with unavailable descriptors remain discoverable as `mode: 'unknown'` without granting continuation capabilities; the [package README](../../packages/subagent/subagent/README.md) defines catalog persistence.
 
-Optional `cwd` selects the child's initial directory; relative paths resolve against the parent's current effective directory. Omitting it captures that directory at admission. Local child Sessions retain the parent's original project, and cold resume retains their logged directory state.
+A local child Session records its resolved initial `cwd` as its own workspace-write root. Omission uses the parent's current directory. If both modes are `workspace-write` and the parent has changed to a directory outside its workspace and deployment-configured additional writable roots, the caller must pass a `cwd` inside one of those roots. Session-local grants do not qualify. Cold resume preserves the recorded root and the child's current directory. Workspace membership uses the child's own starting directory, so it may not be listed under the parent's workspace. See the [admission rule and error code](../../packages/subagent/subagent/README.md).
 
 ```ts type-equiv
 /**
@@ -78,7 +78,11 @@ interface SubagentActivation {
  * shares these task options and defines its own label and cancellation policy.
  */
 interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory, relative to the parent's current directory (the default).
+   * For in-process children this becomes their workspace-write root. If both modes are
+   * workspace-write, the directory must resolve inside a parent writable root.
+   */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.

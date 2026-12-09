@@ -8,7 +8,7 @@
 
 所有后端都使用 startActivation。能力标记校验请求选项；prepareContinuable 选择本地 Agent 创建，start 选择一次外部执行。面向模型的工具采用 parent 回传。Workflow 与 code mode 消费者可以等待 caller 结果，不额外向父代理注入消息。历史子会话的 descriptor 不可用时，以 `mode: 'unknown'` 保持可发现性，但不授予继续执行能力；[包 README](../../packages/subagent/subagent/README.zh.md) 定义目录持久化语义。
 
-可选的 `cwd` 指定子级的初始目录；相对路径以父级当前有效目录为基准解析。省略时，在准入阶段捕获该目录。本地子 Session 保留父级的原始项目，冷恢复保留其日志中的目录状态。
+本地子 Session 将解析后的初始 `cwd` 记录为自己的 workspace-write 根目录。省略 `cwd` 时使用父级当前目录。若双方都是 `workspace-write`，且父级已切换到自身工作区和部署配置的额外可写根目录之外，调用方必须显式传入其中一个根目录内的 `cwd`。仅对当前 Session 生效的授权不计入。冷恢复保留记录的根目录和子级当前目录。工作区归属按子级自己的启动目录判断，因此子级不一定列在父级的工作区中。参见[准入规则和错误码](../../packages/subagent/subagent/README.zh.md)。
 
 ```ts type-equiv
 /**
@@ -78,7 +78,11 @@ interface SubagentActivation {
  * shares these task options and defines its own label and cancellation policy.
  */
 interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory, relative to the parent's current directory (the default).
+   * For in-process children this becomes their workspace-write root. If both modes are
+   * workspace-write, the directory must resolve inside a parent writable root.
+   */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.

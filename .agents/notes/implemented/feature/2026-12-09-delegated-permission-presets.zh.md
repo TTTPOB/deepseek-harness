@@ -23,6 +23,7 @@ Status: implemented
 |---|---|
 | `INVALID_PERMISSION_PRESET` | 名称不存在或为 `auto`；错误信息列出允许的名称 |
 | `PERMISSION_PRESET_EXCEEDS_PARENT` | 预设的沙箱模式高于父 agent 的生效模式；错误信息给出两个模式 |
+| `CWD_OUTSIDE_PARENT_WORKSPACE` | 父子 agent 都使用 `workspace-write`，且子 agent 的 `cwd` 无法解析到父 agent 的任何可写根目录内 |
 | `UNSUPPORTED_CAPABILITY` | provider 是外部 provider，或没有组装沙箱策略服务 |
 
 ### 外部 subagent
@@ -52,9 +53,9 @@ Status: implemented
 - 父 agent 无需用户参与就能启动权限更窄的子 agent。放宽权限仍须用户切换父 agent 的预设；把父 agent 切回去，不影响已经启动的子 agent。
 - 沙箱模式仍只有三档。需要写包管理器缓存的子 agent 仍需 `danger-full-access`。
 - 子 agent 的预设没有锁定。用户在子会话里执行 `/permission` 仍能修改它。
-- 子 agent 的绝对 `cwd` 仍是它在 `workspace-write` 下的写入根目录，因此同一模式下子 agent 仍可写父 agent workspace 之外的目录。这一行为在引入该参数之前就存在。
+- 本地子 agent 解析后的 `cwd` 记录为 workspace-write 根目录，fork 也一样。若双方都是 `workspace-write`，此目录必须位于直接父 agent 的工作区或部署配置的额外可写根目录内。仅对当前 Session 生效的授权会过期，不能成为子会话记录中的根目录。父 agent 有完全访问权限或子 agent 为只读时，不受这一目录限制。
 - 由于子 agent 的审批固定为 `never`，当所选预设的审批策略不是 `never` 时，子会话推导出的预设标签可能与请求的名称不同。记录的沙箱模式不受影响。
 
 ## 测试
 
-[continuation-inheritance.spec.ts](../../../../packages/subagent/subagent/tests/continuation-inheritance.spec.ts) 覆盖：超出父 agent 模式时在发布任何子 agent 之前拒绝；记录的沙箱模式、预设身份和审批固定值；fork 子 agent 的孙 agent 按 fork 子 agent 的模式检查；外部后端被拒绝。[tool-subagent.spec.ts](../../../../packages/subagent/tool-subagent/tests/tool-subagent.spec.ts) 覆盖两个委派工具名都会转交该参数。录制会话快照固定了两个工具的 `permission_preset` schema。
+[continuation-inheritance.spec.ts](../../../../packages/subagent/subagent/tests/continuation-inheritance.spec.ts) 覆盖：超出父 agent 模式时在发布任何子 agent 之前拒绝；记录的沙箱模式、预设身份和审批固定值；fork 子 agent 的孙 agent 按 fork 子 agent 的模式检查；外部后端被拒绝。[tool-subagent.spec.ts](../../../../packages/subagent/tool-subagent/tests/tool-subagent.spec.ts) 覆盖两个委派工具名都会转交该参数。录制会话快照固定了两个工具的 `permission_preset` schema。[working-directory.spec.ts](../../../../packages/subagent/subagent/tests/working-directory.spec.ts) 覆盖沙箱根目录解析、创建前拒绝目录、父 agent 的额外可写根目录，以及冷恢复后保留目录。
