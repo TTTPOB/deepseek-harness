@@ -1,4 +1,3 @@
-import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
 /**
  * Continuable-child delegation policy: a fresh continuable start seeds the
  * parent's Auto identity, explicit sandbox override, and the pinned
@@ -8,7 +7,7 @@ import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -52,7 +51,7 @@ async function setup(script: Script, { mode = 'workspace-write', withPresets = f
 } = {}) {
   const ctx = new Context()
   contexts.push(ctx)
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   const root = mkdtempSync(join(tmpdir(), 'dsh-continuation-inherit-'))
   roots.push(root)
   await ctx.plugin(JsonlSessionPersistence, { root })
@@ -69,14 +68,17 @@ async function setup(script: Script, { mode = 'workspace-write', withPresets = f
   }
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(TestSessionQuery)
-  await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
   const adapter = new MockAdapter(script)
   ctx.llm.registerAdapter(['mock'], adapter)
-  const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
-  return { ctx, parent, adapter }
+  const workspace = join(root, 'workspace')
+  const outside = join(root, 'outside')
+  mkdirSync(workspace)
+  mkdirSync(outside)
+  const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' }, { cwd: workspace })
+  return { ctx, parent, adapter, outside }
 }
 
 function startSpec(parent: Agent, provider = 'spawn') {
@@ -155,6 +157,19 @@ describe('requested delegation permission presets', () => {
     await started.result
     const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
     expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe(permissionPresets.edit.sandbox)
+  })
+
+  it.each([
+    { parentPreset: 'administer', childPreset: 'edit' },
+    { parentPreset: 'edit', childPreset: 'audit' },
+  ])('allows an outside cwd for $parentPreset delegating to $childPreset', async ({ parentPreset, childPreset }) => {
+    const { ctx, parent, outside } = await setup([textResponse('child done')], { withPresets: true })
+    ctx.permissionPresets.set(parent.session, parentPreset)
+
+    const started = await ctx.subagents.startActivation({
+      ...startSpec(parent), delivery: 'caller', permissionPreset: childPreset, cwd: outside,
+    })
+    expect((await started.result).stopReason).toBe('completed')
   })
 
   it('records only the configured sandbox, preset identity, and the child approval pin', async () => {

@@ -118,7 +118,7 @@ export function resolveChildAgentOptions(
 }
 
 /**
- * Build the child session's durable creation metadata: the parent's workspace,
+ * Build the child session's durable creation metadata: its workspace,
  * its direct lineage, coarse product origin, the recursion budget that must
  * survive persistence, the seed boundary that separates inherited parent
  * history from child work, and the composition the child runs under.
@@ -126,6 +126,7 @@ export function resolveChildAgentOptions(
  * Omitted selection uses the parent's live composition, including any switch
  * made while the parent was blank.
  * @param parent - the delegating parent agent.
+ * @param cwd - the resolved absolute working directory and workspace-write root.
  * @param childDepth - the resolved delegation depth to persist.
  * @param isSeeded - whether this child inherits a parent-log prefix, including an explicitly empty one.
  * @param selectedPreset - independent selection, or omission to inherit the parent.
@@ -133,6 +134,7 @@ export function resolveChildAgentOptions(
  */
 export function childSessionMeta(
   parent: Agent,
+  cwd: string,
   childDepth: number,
   isSeeded: boolean,
   selectedPreset?: string,
@@ -140,7 +142,7 @@ export function childSessionMeta(
   const parentHeader = parent.session.header
   const agentPreset = selectedPreset ?? parent.ctx.get('agentPresets')?.composedPreset(parent.ctx)
   return {
-    ...parentHeader.cwd !== undefined ? { cwd: parentHeader.cwd } : {},
+    cwd,
     ...agentPreset === undefined ? {} : { agentPreset },
     parentSession: parentHeader.id,
     isSeeded,
@@ -229,6 +231,8 @@ export interface DelegatedPolicyOverrides {
    * delegation, so its asks are rejected deterministically.
    */
   readonly approvalPolicy: 'never' | undefined
+  /** Parent roots that constrain the child's cwd when both modes are workspace-write. */
+  readonly parentWritableRoots: readonly string[] | undefined
 }
 
 const SANDBOX_MODE_RANK: Record<SandboxMode, number> = {
@@ -240,41 +244,47 @@ const SANDBOX_MODE_RANK: Record<SandboxMode, number> = {
 /**
  * Capture the permission state to seed into one local delegation before its first await.
  * Without a request, inherit the parent's explicit mode and its Auto or Full access identity.
- * Deployment defaults only count toward the ceiling, and per-call grants never count.
+ * Deployment defaults count toward the ceiling but are not seeded. Per-call mode overrides never count.
  * @param parent - the delegating parent agent.
  * @param requestedPreset - a configured preset to take the sandbox mode from, excluding Auto.
- * @returns the sandbox override, preset identity, and approval pin when approval is composed.
+ * @returns the seeded overrides and any parent roots that constrain the child's working directory.
  * @throws when the preset is unavailable, lacks a sandbox policy to enforce it, or exceeds the parent's effective mode.
  */
 export function captureDelegatedPolicyOverrides(parent: Agent, requestedPreset?: string): DelegatedPolicyOverrides {
   const presets = parent.ctx.get('permissionPresets')
   const sandboxPolicy = parent.ctx.get('sandboxPolicy')
   const approvalPolicy = parent.ctx.get('approval') === undefined ? undefined : 'never'
+  const parentOverride = sandboxPolicy?.overrideOf(parent.session)
+  const parentMode = parentOverride ?? sandboxPolicy?.defaultMode
+  let sandboxMode = parentOverride
+  let permissionPreset = requestedPreset
   if (requestedPreset === undefined) {
     const preset = presets?.current(parent.session)
-    return {
-      permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
-      sandboxMode: sandboxPolicy?.overrideOf(parent.session),
-      approvalPolicy,
+    permissionPreset = preset === 'auto' || preset === 'danger-full-access' ? preset : undefined
+  } else {
+    if (requestedPreset === 'auto' || !presets?.names.includes(requestedPreset)) {
+      const allowed = presets?.names.filter(name => name !== 'auto').join(', ') || '(none)'
+      throw new SubagentError(`permission preset "${requestedPreset}" is not available for delegation (allowed: ${allowed})`, 'INVALID_PERMISSION_PRESET')
+    }
+    if (parentMode === undefined) {
+      throw new SubagentError('delegating with a permission preset requires sandbox policy', 'UNSUPPORTED_CAPABILITY')
+    }
+    sandboxMode = presets.resolve(requestedPreset).sandbox
+    if (SANDBOX_MODE_RANK[sandboxMode] > SANDBOX_MODE_RANK[parentMode]) {
+      throw new SubagentError(
+        `permission preset "${requestedPreset}" uses sandbox mode "${sandboxMode}", above the parent's effective mode "${parentMode}"`,
+        'PERMISSION_PRESET_EXCEEDS_PARENT',
+      )
     }
   }
 
-  if (requestedPreset === 'auto' || !presets?.names.includes(requestedPreset)) {
-    const allowed = presets?.names.filter(name => name !== 'auto').join(', ') || '(none)'
-    throw new SubagentError(`permission preset "${requestedPreset}" is not available for delegation (allowed: ${allowed})`, 'INVALID_PERMISSION_PRESET')
+  let parentWritableRoots: string[] | undefined
+  if (sandboxPolicy !== undefined && parentMode === 'workspace-write' && (sandboxMode ?? parentMode) === 'workspace-write') {
+    const { workspaceRoot } = sandboxPolicy.resolve({ session: parent.session })
+    // The child persists its cwd beyond the lifetime of any Session-local grant.
+    parentWritableRoots = [workspaceRoot, ...(sandboxPolicy.additionalWritableRoots ?? [])]
   }
-  if (sandboxPolicy === undefined) {
-    throw new SubagentError('delegating with a permission preset requires sandbox policy', 'UNSUPPORTED_CAPABILITY')
-  }
-  const { sandbox: sandboxMode } = presets.resolve(requestedPreset)
-  const parentMode = sandboxPolicy.overrideOf(parent.session) ?? sandboxPolicy.defaultMode
-  if (SANDBOX_MODE_RANK[sandboxMode] > SANDBOX_MODE_RANK[parentMode]) {
-    throw new SubagentError(
-      `permission preset "${requestedPreset}" uses sandbox mode "${sandboxMode}", above the parent's effective mode "${parentMode}"`,
-      'PERMISSION_PRESET_EXCEEDS_PARENT',
-    )
-  }
-  return { permissionPreset: requestedPreset, sandboxMode, approvalPolicy }
+  return { permissionPreset, sandboxMode, approvalPolicy, parentWritableRoots }
 }
 
 /**

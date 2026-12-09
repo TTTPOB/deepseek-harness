@@ -144,7 +144,11 @@ export interface SubagentCapabilities {
  * shares these task options and defines its own label and cancellation policy.
  */
 export interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory, relative to the parent's current directory (the default).
+   * For in-process children this becomes their workspace-write root. If both modes are
+   * workspace-write, the directory must resolve inside a parent writable root.
+   */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.

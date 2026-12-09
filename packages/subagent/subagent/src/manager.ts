@@ -12,6 +12,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { ReasoningEffortId, contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -47,6 +48,25 @@ import type { StructuredAttachment } from './structured.ts'
 import type { SubagentDelivery } from './control-types.ts'
 import { ActivationPool, ChildLock, activationAgent, captureLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
 import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
+
+/** Resolve and compare directory identities on the same execution host. */
+async function resolveContainedDirectory(
+  fs: FileSystem, cwd: string, roots: readonly string[], signal: AbortSignal, base?: string,
+): Promise<string> {
+  const candidate = await fs.resolve(cwd, { signal, ...base === undefined ? {} : { cwd: base } })
+  if ((await fs.stat(candidate, signal))?.type === 'directory') {
+    for (const root of roots) {
+      const target = await fs.resolve(root, { signal })
+      if (fs.contains(target, candidate) && (await fs.stat(target, signal))?.type === 'directory') {
+        return fs.processPath(candidate)
+      }
+    }
+  }
+  throw new SubagentError(
+    `child cwd ${JSON.stringify(cwd)} must resolve to a directory under one of: ${roots.map(root => JSON.stringify(root)).join(', ')}`,
+    'CWD_OUTSIDE_PARENT_WORKSPACE',
+  )
+}
 
 /** Inputs shared by model steering and human prompt delivery. */
 type ChildDeliveryOptions = {
@@ -353,7 +373,10 @@ export class SubagentManager {
       // parent's future, not to this child.
       const delegatedPolicies = captureDelegatedPolicyOverrides(parent, spec.permissionPreset)
 
-      const cwd = await this.resolveDirectory(spec, signal)
+      const cwd = delegatedPolicies.parentWritableRoots === undefined
+        ? await this.resolveDirectory(spec, signal)
+        : await this.resolveLocalWorkspaceDirectory(spec, delegatedPolicies.parentWritableRoots, signal)
+      signal.throwIfAborted()
       const prepared = await prepare({
         sessionId: childId,
         cwd,
@@ -389,7 +412,7 @@ export class SubagentManager {
             parent,
             cwd,
             seed,
-            meta: childSessionMeta(parent, childDepth, prepared.seed !== undefined, spec.agentPreset),
+            meta: childSessionMeta(parent, cwd, childDepth, prepared.seed !== undefined, spec.agentPreset),
             inheritedEventCount,
             delegatedPolicies,
             descriptor,
@@ -492,6 +515,20 @@ export class SubagentManager {
         throw error
       }
     })
+  }
+
+  private async resolveLocalWorkspaceDirectory(
+    spec: SubagentActivationSpec, roots: readonly string[], signal: AbortSignal,
+  ): Promise<string> {
+    const fs = spec.parent.ctx.get('fs')
+    if (fs === undefined) {
+      throw new SubagentError('workspace-write delegation requires an execution-world filesystem', 'UNSUPPORTED_CAPABILITY')
+    }
+    if (spec.cwd !== undefined && isAbsolute(spec.cwd)) {
+      return resolveContainedDirectory(fs, spec.cwd, roots, signal)
+    }
+    const current = await this.ctx.workingDirectory.ensure(spec.parent, signal)
+    return resolveContainedDirectory(fs, spec.cwd ?? current, roots, signal, current)
   }
 
   /** Capture the explicit or inherited directory while the parent still owns startup. */

@@ -264,8 +264,9 @@ export class SubagentRuntime extends TypertRemoteService {
    * childId requires a local backend and guarantees an accepted messageId.
    * @throws PROVIDER_CHANGED if the selected provider is removed or replaced before dispatch.
    * @throws INVALID_PERMISSION_PRESET for unknown names or Auto, PERMISSION_PRESET_EXCEEDS_PARENT for a mode above
-   * the parent's effective mode, or UNSUPPORTED_CAPABILITY for an external provider or missing sandbox policy.
-   * No child starts in these cases.
+   * the parent's effective mode, or UNSUPPORTED_CAPABILITY when the backend or required policy services do not support the request.
+   * @throws CWD_OUTSIDE_PARENT_WORKSPACE if both modes are workspace-write and the local child's cwd
+   * cannot be resolved inside a parent writable root. No child starts in these cases.
    */
   async startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
     const provider = this.expectProvider(spec.provider)
