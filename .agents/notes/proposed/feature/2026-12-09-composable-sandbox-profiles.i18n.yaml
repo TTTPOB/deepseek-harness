@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for 2026-12-09-composable-sandbox-profiles.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/proposed/feature/2026-12-09-composable-sandbox-profiles.md
+/agent-note-composable-sandbox-profiles-for-delegation:
+  en: 7053fa159e01e826
+  zh: 81efe87d2a8674e7
+/agent-note-composable-sandbox-profiles-for-delegation/problem:
+  en: 644806e59691c597
+  zh: d66bfbd989fcc899
+/agent-note-composable-sandbox-profiles-for-delegation/proposal:
+  en: 986dd8097aac4d3d
+  zh: 2c89af85628555c5
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/permission-model:
+  en: 46b7953da30e6bf3
+  zh: 9dfb46a4ba1e2590
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/resolution-at-delegation:
+  en: a6093b8dce557c26
+  zh: 42a6c17c24c38eb9
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/durable-snapshot:
+  en: 4ceedb9ec0312e72
+  zh: c294115fa487e499
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/enforcement-on-every-execution-route:
+  en: a3e6153a90f52bfa
+  zh: 2dbb739f1f3056a4
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/network-isolation:
+  en: de70842e0ae0595b
+  zh: 3deb404b687e4e66
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/hiding-paths-and-environment-variables:
+  en: 14ca817334a2ea43
+  zh: 19a4c39b4a5a7e2c
+/agent-note-composable-sandbox-profiles-for-delegation/proposal/delivery-phases:
+  en: 2ad8ca6c5c554519
+  zh: 5a08af4e337d0bee
+/agent-note-composable-sandbox-profiles-for-delegation/alternatives-considered:
+  en: 64a500038e48d20a
+  zh: 014f820986279d1d
+/agent-note-composable-sandbox-profiles-for-delegation/acceptance-criteria:
+  en: 78622e664b10beb0
+  zh: bbdc3c4ccdb28803
+/agent-note-composable-sandbox-profiles-for-delegation/risks:
+  en: a347bad5b9146eed
+  zh: 551125e76f082677

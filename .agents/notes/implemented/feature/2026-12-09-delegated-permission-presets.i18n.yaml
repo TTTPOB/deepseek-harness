@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-09-delegated-permission-presets.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-09-delegated-permission-presets.md
+/agent-note-choose-a-permission-preset-when-delegating:
+  en: 8a4e298df45008cc
+  zh: 65f3b2b4d6511400
+/agent-note-choose-a-permission-preset-when-delegating/problem:
+  en: 48845135c528928a
+  zh: 8b882d066d4ed439
+/agent-note-choose-a-permission-preset-when-delegating/decision:
+  en: dc9d35f8eaa0ab40
+  zh: 02c84adf1c2c3d09
+/agent-note-choose-a-permission-preset-when-delegating/decision/external-subagents:
+  en: 6a4799c030264d38
+  zh: 768553607b0c91cd
+/agent-note-choose-a-permission-preset-when-delegating/decision/ceiling-across-generations:
+  en: fd097f4c574972ef
+  zh: d0956d8749fb47d9
+/agent-note-choose-a-permission-preset-when-delegating/alternatives-considered:
+  en: 9c71115182936b01
+  zh: 0ca48b80f5ea99cc
+/agent-note-choose-a-permission-preset-when-delegating/consequences:
+  en: 9ffec6b5ad975571
+  zh: a19e5c401af62a48
+/agent-note-choose-a-permission-preset-when-delegating/testing:
+  en: a5ecd0d305afd975
+  zh: b914725da4e9c39f
