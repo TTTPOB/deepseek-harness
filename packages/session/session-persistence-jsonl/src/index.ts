@@ -15,7 +15,7 @@ import {
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
 import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
@@ -325,7 +325,7 @@ class JsonlSessionPersistence extends SessionPersistence {
    * sessions instead of re-listing the corpus per old log.
    */
   private readonly artifactCatalog = new Map<string, CatalogEntry>()
-  private readonly catalogProjects = new Map<string, { revision: PersistenceRevision; dirs: string[] }>()
+  private readonly catalogProjects = new Map<string, { revision: PersistenceRevision; dirs: string[]; legacy: string[] }>()
 
   constructor(ctx: Context, public config: Config, private readonly tracker: JsonlBackendTracker) {
     super(ctx)
@@ -505,23 +505,66 @@ class JsonlSessionPersistence extends SessionPersistence {
     if (pending !== undefined) {
       return { header: pending.header, revision: pending.revision }
     }
-    const selected = await this.findLog(id, options?.signal)
+    return this.statGeneration(id, await this.findLog(id, options?.signal), options?.signal)
+  }
+
+  override readonly prepareStats = async (
+    ids: readonly SessionId[],
+    { signal }: SessionPersistenceStatOptions = {},
+  ): Promise<(id: SessionId) => Promise<SessionPersistenceSnapshot | undefined>> => {
+    signal?.throwIfAborted()
+    await this.ensureRootEncoding()
+    const projects = await this.listLimit(() => this.listProjectDirs(signal))
+    const layouts = settledValues(await settleLimited(this.listLimit, projects, project => this.projectLayout(project, signal)))
+    const paths = new Map(ids.map(id => [encodeSegment(id), { dirs: [] as string[], legacy: [] as string[] }]))
+    for (const { dirs, legacy } of layouts) {
+      for (const dir of dirs) paths.get(basename(dir))?.dirs.push(dir)
+      for (const path of legacy) {
+        const name = basename(path)
+        const suffix = name.endsWith(logSuffix('zstd')) ? logSuffix('zstd') : logSuffix('none')
+        paths.get(name.slice(0, -suffix.length))?.legacy.push(path)
+      }
+    }
+    return async (id) => {
+      signal?.throwIfAborted()
+      const pending = this.tracker.pendingOf(id)
+      if (pending !== undefined) return { header: pending.header, revision: pending.revision }
+      const located = paths.get(encodeSegment(id))
+      if (located === undefined) return undefined
+      const legacy = located.legacy[0]
+      if (legacy !== undefined) throw this.legacyLayout(legacy)
+      let selected: ResolvedJsonlGeneration | undefined
+      for (const dir of located.dirs) {
+        const generation = await this.resolveGenerationInDirectory(dir, signal)
+        if (generation === undefined) continue
+        if (selected !== undefined) throw this.duplicateSession(id)
+        selected = generation
+      }
+      return this.statGeneration(id, selected, signal)
+    }
+  }
+
+  private async statGeneration(
+    id: SessionId,
+    selected: ResolvedJsonlGeneration | undefined,
+    signal?: AbortSignal,
+  ): Promise<SessionPersistenceSnapshot | undefined> {
     if (selected === undefined) return undefined
-    const metadata = await this.readGenerationHeader(selected, id, options?.signal)
+    const metadata = await this.readGenerationHeader(selected, id, signal)
     if (metadata === undefined) return undefined
     try {
       const identity = await stat(selected.sourcePath, { bigint: true })
-      options?.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       return {
         ...metadata,
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
-          ? SessionPersistenceRevision(`${fileRevision(identity)}:${await this.historicalChildrenRevision(id, options?.signal)}`)
+          ? SessionPersistenceRevision(`${fileRevision(identity)}:${await this.historicalChildrenRevision(id, signal)}`)
           : fileRevision(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: selected.sourcePath },
       }
     } catch (error: unknown) {
-      options?.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       if (isENOENT(error)) return undefined
       throw error
     }
@@ -1268,13 +1311,8 @@ class JsonlSessionPersistence extends SessionPersistence {
   private async refreshRelatedCatalog(signal?: AbortSignal): Promise<void> {
     const seen = new Set<string>()
     for (const project of await this.listLimit(() => this.listProjectDirs(signal))) {
-      const revision = fileRevision(await this.listLimit(() => stat(project, { bigint: true })))
-      let cached = this.catalogProjects.get(project)
-      if (cached?.revision !== revision) {
-        cached = { revision, dirs: await this.listLimit(() => this.listSessionDirs(project, signal)) }
-        this.catalogProjects.set(project, cached)
-      }
-      for (const dir of cached.dirs) {
+      const dirs = await this.listLimit(() => this.listSessionDirs(project, signal))
+      for (const dir of dirs) {
         signal?.throwIfAborted()
         seen.add(dir)
         if (this.artifactCatalog.has(dir)) continue
@@ -1758,10 +1796,14 @@ class JsonlSessionPersistence extends SessionPersistence {
       if (selected !== undefined) matches.push(selected)
     }
     if (matches.length > 1) {
-      throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
+      throw this.duplicateSession(id)
     }
     signal?.throwIfAborted()
     return matches[0]
+  }
+
+  private duplicateSession(id: SessionId): Error {
+    return new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
   }
 
   /** Require an existing configured root to be a readable directory. */
@@ -1858,13 +1900,28 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   /** List session-owned directories and reject the obsolete flat-file layout. */
   private async listSessionDirs(project: string, signal?: AbortSignal): Promise<string[]> {
+    const { dirs, legacy } = await this.projectLayout(project, signal)
+    const obsolete = legacy[0]
+    if (obsolete !== undefined) throw this.legacyLayout(obsolete)
+    return dirs
+  }
+
+  private async projectLayout(project: string, signal?: AbortSignal) {
     signal?.throwIfAborted()
+    const revision = fileRevision(await stat(project, { bigint: true }))
+    signal?.throwIfAborted()
+    const cached = this.catalogProjects.get(project)
+    if (cached?.revision === revision) return cached
     const entries = await readdir(project, { withFileTypes: true })
     signal?.throwIfAborted()
-    const legacy = entries.find(entry =>
-      entry.isFile() && (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd')))
-    if (legacy !== undefined) throw this.legacyLayout(join(project, legacy.name))
-    return entries.filter(entry => entry.isDirectory()).map(entry => join(project, entry.name))
+    const layout = {
+      revision,
+      dirs: entries.filter(entry => entry.isDirectory()).map(entry => join(project, entry.name)),
+      legacy: entries.filter(entry => entry.isFile() &&
+        (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd'))).map(entry => join(project, entry.name)),
+    }
+    this.catalogProjects.set(project, layout)
+    return layout
   }
 
   /** Reject a root that already belongs to the other physical encoding. */

@@ -203,6 +203,18 @@ export abstract class SessionPersistence extends Service {
   abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>
 
   /**
+   * Resolve locations once for a batch of point observations, when supported.
+   * The returned observer takes fresh metadata and revisions at the located sessions.
+   * @param ids - the stored sessions to locate.
+   * @param options - optional cancellation shared by preparation and observations.
+   * @returns an observer scoped to the requested ids and this batch.
+   */
+  declare readonly prepareStats?: (
+    ids: readonly SessionId[],
+    options?: SessionPersistenceStatOptions,
+  ) => Promise<(id: SessionId) => Promise<SessionPersistenceSnapshot | undefined>>
+
+  /**
    * List every stored session visible to this process, in no promised order.
    * @param options - optional cancellation.
    * @returns one snapshot per stored session.

@@ -202,9 +202,12 @@ export class SessionCorpus {
       return orderedResults(ids, resolved)
     }
 
+    const prepared = unresolved.length > 1
+      ? persistence.prepareStats?.(unresolved, signal === undefined ? undefined : { signal })
+      : undefined
     const resolvePersisted = async (sessionId: SessionId): Promise<void> => {
       try {
-        const listed = await statPersisted(persistence, sessionId, signal)
+        const listed = await statPersisted(persistence, sessionId, signal, prepared)
         signal?.throwIfAborted()
         const current = this._ctx.sessions.get(sessionId)
         if (listed === undefined) this._titles.delete(sessionId)
@@ -317,9 +320,13 @@ async function statPersisted(
   persistence: SessionPersistence,
   sessionId: SessionId,
   signal?: AbortSignal,
+  preparation?: ReturnType<NonNullable<SessionPersistence['prepareStats']>>,
 ): Promise<SessionPersistenceSnapshot | undefined> {
   try {
-    return await persistence.stat(sessionId, signal === undefined ? undefined : { signal })
+    const observe = await preparation
+    return await (observe === undefined
+      ? persistence.stat(sessionId, signal === undefined ? undefined : { signal })
+      : observe(sessionId))
   } catch (error: unknown) {
     if (signal?.aborted) signal.throwIfAborted()
     throw new SessionQueryError(

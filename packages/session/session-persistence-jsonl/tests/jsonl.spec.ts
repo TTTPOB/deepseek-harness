@@ -2878,6 +2878,41 @@ describe('JsonlSessionPersistence listing concurrency', () => {
     return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name))
   }
 
+  it('observes a fresh revision after listing the project layout', async () => {
+    const source = meta('fresh-batch-source', '/project-a')
+    const other = meta('fresh-batch-other', '/project-b')
+    const events = oneTurnLog()
+    const persistence = listingCtx.sessionPersistence
+    await writeLog(persistence, source, events)
+    await writeLog(persistence, other, events)
+    const old = (await persistence.list()).find(row => row.header.id === source.id)!
+    const observe = await persistence.prepareStats!([source.id, other.id])
+
+    const writer = await persistence.open(source.id, 'write')
+    await writer.append([{ type: 'turn/start', seq: SessionSeq(events.length), time: 100, data: { turn: 2 } }])
+    await writer.close()
+    const observed = await observe(source.id)
+    expect(observed?.revision).not.toBe(old.revision)
+    expect(observed).toEqual(await persistence.stat(source.id))
+  })
+
+  it('rejects a duplicate id added after listing without hiding another batch item', async () => {
+    const source = meta('duplicate-batch-source', '/project-a')
+    const other = meta('available-batch-other', '/project-b')
+    const persistence = listingCtx.sessionPersistence
+    await writeLog(persistence, source, oneTurnLog())
+    await writeLog(persistence, other, oneTurnLog())
+    await persistence.list()
+
+    const original = rawLogPath(listingRoot, source.cwd, source.id)
+    const duplicate = rawLogPath(listingRoot, other.cwd, source.id)
+    await mkdir(dirname(duplicate), { recursive: true })
+    await writeFile(duplicate, await readFile(original))
+    const observe = await persistence.prepareStats!([source.id, other.id])
+    await expect(observe(source.id)).rejects.toThrow(/duplicate JSONL session id/)
+    await expect(observe(other.id)).resolves.toMatchObject({ header: other })
+  })
+
   it('validates listConcurrency as a positive integer that defaults to 3', () => {
     expect(JsonlSessionPersistence.Config({ root: listingRoot }).listConcurrency).toBe(3)
     expect(JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 1 }).listConcurrency).toBe(1)
