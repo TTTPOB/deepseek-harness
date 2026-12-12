@@ -16,7 +16,7 @@ export const selections = {
   },
   core: {
     packages: ['packages/core/agent', 'packages/preset/agent-preset-registry', 'packages/subagent/subagent', 'packages/llm/llm-pi-ai', 'packages/mcp/mcp-client', 'packages/ptc-runtime/ptc-runtime-node', 'packages/core/tool-registry-ptc', 'packages/core/tools'],
-    tests: ['packages/core/agent/tests', 'packages/preset/agent-preset-registry/tests', 'packages/subagent/subagent/tests', 'packages/llm/llm-pi-ai/tests', 'packages/mcp/mcp-client/tests', 'packages/ptc-runtime/ptc-runtime-node/tests', 'packages/core/tool-registry-ptc/tests'],
+    tests: ['packages/core/agent/tests', 'packages/preset/agent-preset-registry/tests', 'packages/subagent/subagent/tests', 'packages/llm/llm-pi-ai/tests', 'packages/mcp/mcp-client/tests', 'packages/ptc-runtime/ptc-runtime-node/tests', 'packages/core/tool-registry-ptc/tests', 'packages/core/tools/tests'],
     smoke: 'smoke-core-packages.mjs',
   },
   'team-model-selection': {
