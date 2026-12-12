@@ -18,6 +18,8 @@ Both live and persisted index projection omit tool dispatches, admit user-role e
 
 SQLite's main index state records a content fingerprint over the effective allowlist (independent of order and duplicates), tool-result limit, persisted-session size limit, and indexed-text transformation version. A different fingerprint triggers the same reset as an incompatible derived schema, invalidating sidecar keys. A matching version and fingerprint let startup reconciliation reuse unchanged persisted revisions.
 
+Search results include the Session header. An index without `origin` cannot distinguish subagent, side, and rewind Sessions from a parent id alone. Adding an empty column would leave unchanged revisions incomplete, so the worker rebuilds these indexes from stored headers.
+
 ## Alternatives considered
 
 **Use FTS5 trigram.** It cannot match two-character terms; requiring three characters would exclude common CJK queries.

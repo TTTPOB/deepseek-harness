@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { SessionHeader, SessionId, SessionLogOffset, SessionOrigin } from '@deepseek-ai/dsh-session'
 import type { SessionPersistenceRevision } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import type {
@@ -25,6 +25,7 @@ interface SessionHeaderRow {
   created_at: number
   cwd: string | null
   parent_session: string | null
+  origin: SessionOrigin | null
   seed_length: number | null
   delegation_depth: number | null
   agent_preset: string | null
@@ -222,10 +223,10 @@ export class SearchStore {
     const db = this.db
     db.prepare(`
       INSERT INTO persisted_sessions
-        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, revision, generation, title_json, title_known)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        (id, version, created_at, cwd, parent_session, origin, seed_length, delegation_depth, agent_preset, revision, generation, title_json, title_known)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
       ON CONFLICT(id) DO UPDATE SET version=excluded.version, created_at=excluded.created_at,
-        cwd=excluded.cwd, parent_session=excluded.parent_session, seed_length=excluded.seed_length,
+        cwd=excluded.cwd, parent_session=excluded.parent_session, origin=excluded.origin, seed_length=excluded.seed_length,
         delegation_depth=excluded.delegation_depth, agent_preset=excluded.agent_preset,
         revision=excluded.revision, generation=excluded.generation,
         title_json=excluded.title_json, title_known=excluded.title_known
@@ -242,10 +243,10 @@ export class SearchStore {
     const db = this.db
     db.prepare(`
       INSERT INTO temp.live_sessions
-        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, fingerprint, persisted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, version, created_at, cwd, parent_session, origin, seed_length, delegation_depth, agent_preset, fingerprint, persisted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET version=excluded.version, created_at=excluded.created_at,
-        cwd=excluded.cwd, parent_session=excluded.parent_session, seed_length=excluded.seed_length,
+        cwd=excluded.cwd, parent_session=excluded.parent_session, origin=excluded.origin, seed_length=excluded.seed_length,
         delegation_depth=excluded.delegation_depth, agent_preset=excluded.agent_preset,
         fingerprint=excluded.fingerprint, persisted=excluded.persisted
     `).run(
@@ -397,6 +398,7 @@ function headerBindings(
     header.createdAt,
     header.cwd ?? null,
     header.parentSession ?? null,
+    header.origin ?? null,
     header.isSeeded ? inheritedEventCount : null,
     header.delegationDepth ?? null,
     header.agentPreset ?? null,
@@ -429,7 +431,7 @@ const backgroundSql = 'background(avg_live,avg_history,idf_history,idf_live) AS 
 
 function selectedDocumentsSql(singlePhrase: boolean): string {
   const metadata = (d: string, s: string) => `${d}.rowid AS document_rowid, ${d}.session_id,
-    ${s}.version, ${s}.created_at, ${s}.cwd, ${s}.parent_session,
+    ${s}.version, ${s}.created_at, ${s}.cwd, ${s}.parent_session, ${s}.origin,
     ${s}.seed_length, ${s}.delegation_depth, ${s}.agent_preset`
   const event = (d: string) => `CAST(${d}.seq AS INTEGER) seq, ${d}.type,
     CAST(${d}.time AS INTEGER) time, ${d}.surface`
@@ -499,6 +501,7 @@ function rowHeader(row: SessionHeaderRow): SessionHeader {
     createdAt: row.created_at,
     ...row.cwd === null ? {} : { cwd: row.cwd },
     ...row.parent_session === null ? {} : { parentSession: row.parent_session as SessionId },
+    ...row.origin === null ? {} : { origin: row.origin },
     isSeeded: row.seed_length !== null,
     ...row.delegation_depth === null ? {} : { delegationDepth: row.delegation_depth },
     ...row.agent_preset === null ? {} : { agentPreset: row.agent_preset },

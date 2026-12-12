@@ -5,7 +5,6 @@ import { it, expect } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import {
   openSearchDatabase, rebuildDocumentKeysBatch,
-  SESSION_QUERY_SQLITE_APPLICATION_ID, SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID,
   SESSION_QUERY_SQLITE_KEYS_SCHEMA_VERSION, SESSION_QUERY_SQLITE_SCHEMA_VERSION,
 } from '../src/schema.ts'
 
@@ -102,54 +101,25 @@ it('recreates both files and releases their space when the schema version or fin
   }
 })
 
-it('migrates a v9 index without resetting its FTS rows, generation, or sidecar', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'dsh-session-title-migration-'))
+it.each([9, 10])('rebuilds a v%i index without origins even when the content policy matches', async version => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-session-origin-reset-'))
   const path = join(directory, 'derived.db')
   const keys = path + '.keys.db'
   try {
     {
-      using db = new DatabaseSync(path)
-      db.prepare('ATTACH DATABASE ? AS keys').run(keys)
-      db.exec(`
-        PRAGMA application_id = ${SESSION_QUERY_SQLITE_APPLICATION_ID};
-        PRAGMA user_version = 9;
-        PRAGMA keys.application_id = ${SESSION_QUERY_SQLITE_KEYS_APPLICATION_ID};
-        PRAGMA keys.user_version = 2;
-        CREATE TABLE search_state (
-          singleton INTEGER PRIMARY KEY CHECK (singleton = 1), global_generation INTEGER NOT NULL, content_fingerprint TEXT NOT NULL
-        ) STRICT;
-        CREATE TABLE persisted_sessions (
-          id TEXT PRIMARY KEY, version INTEGER NOT NULL, created_at INTEGER NOT NULL, cwd TEXT, parent_session TEXT,
-          seed_length INTEGER, delegation_depth INTEGER, agent_preset TEXT, revision TEXT NOT NULL, generation INTEGER NOT NULL
-        ) STRICT;
-        CREATE VIRTUAL TABLE persisted_docs USING fts5(text, session_id UNINDEXED, seq UNINDEXED, type UNINDEXED,
-          time UNINDEXED, surface UNINDEXED, codepoint_length UNINDEXED, tokenize = 'unicode61');
-        CREATE TABLE keys.persisted_doc_keys (doc_rowid INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL) STRICT;
-        CREATE INDEX keys.persisted_doc_keys_session ON persisted_doc_keys(session_id);
-        CREATE TABLE keys.key_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), main_generation INTEGER,
-          rebuild_generation INTEGER, rebuild_cursor INTEGER) STRICT;
-        INSERT INTO search_state VALUES (1, 8, 'fixture');
-        INSERT INTO persisted_sessions (id, version, created_at, cwd, revision, generation)
-          VALUES ('original', 5, 100, '/example', 'revision9', 7);
+      using db = await openSearchDatabase(path, 'wal', keys, 'fixture')
+      db.exec(`ALTER TABLE persisted_sessions DROP COLUMN origin;
+        PRAGMA user_version = ${version};
+        INSERT INTO persisted_sessions (id, version, created_at, revision, generation) VALUES ('original', 4, 100, 'unchanged', 7);
         INSERT INTO persisted_docs (rowid, text, session_id, seq, type, time, surface, codepoint_length)
           VALUES (42, 'needle', 'original', 3, 'user/message', 101, 'current', 6);
-        INSERT INTO keys.persisted_doc_keys VALUES (42, 'original', 3);
-        INSERT INTO keys.key_state VALUES (1, 8, NULL, NULL);
-      `)
+        INSERT INTO keys.persisted_doc_keys VALUES (42, 'original', 3)`)
+      if (version === 9) db.exec('ALTER TABLE persisted_sessions DROP COLUMN title_json; ALTER TABLE persisted_sessions DROP COLUMN title_known')
     }
-    const before = await Promise.all([stat(path), stat(keys)])
     using db = await openSearchDatabase(path, 'wal', keys, 'fixture')
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 10 })
-    expect(db.prepare('SELECT * FROM search_state').get()).toEqual({ singleton: 1, global_generation: 8, content_fingerprint: 'fixture' })
-    expect(db.prepare('SELECT id, cwd, revision, generation, title_json, title_known FROM persisted_sessions').get()).toEqual({
-      id: 'original', cwd: '/example', revision: 'revision9', generation: 7, title_json: null, title_known: 0,
-    })
-    expect(db.prepare("SELECT rowid, text FROM persisted_docs WHERE persisted_docs MATCH 'needle'").get()).toEqual({ rowid: 42, text: 'needle' })
-    expect(db.prepare('SELECT * FROM keys.persisted_doc_keys').all()).toEqual([{ doc_rowid: 42, session_id: 'original', seq: 3 }])
-    expect(db.prepare('SELECT main_generation FROM keys.key_state').get()).toEqual({ main_generation: 8 })
-    expect(rebuildDocumentKeysBatch(db)).toBe(true)
-    const after = await Promise.all([stat(path), stat(keys)])
-    expect(after.map(file => file.ino)).toEqual(before.map(file => file.ino))
+    expect(db.prepare('SELECT origin FROM persisted_sessions').all()).toEqual([])
+    expect(db.prepare('SELECT rowid FROM persisted_docs').all()).toEqual([])
+    expect(db.prepare('SELECT doc_rowid FROM keys.persisted_doc_keys').all()).toEqual([])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

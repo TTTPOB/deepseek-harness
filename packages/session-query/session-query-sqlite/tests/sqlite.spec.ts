@@ -873,6 +873,25 @@ describe('SQLite session search', () => {
       .resolves.toMatchObject({ items: [{ header: { id: second.id } }] })
   })
 
+  it('preserves session origins across historical and live search hits', async () => {
+    const parentSession = brandString<SessionId>('root')
+    const stored = [header('worker', 1, { parentSession, origin: 'subagent' }), header('retry', 2, { parentSession, origin: 'rewind' })]
+    const text = 'origin needle'
+    TestPersistence.reset(stored.map(meta => ({ meta, events: messageEvents(text) })))
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const live = await createLiveSession(ctx, {
+      id: brandString<SessionId>('aside'), seed: messageEvents(text), meta: { parentSession, origin: 'side' },
+    })
+    const expected = new Set([...stored, live.header])
+    for (const query of ['needle', text]) {
+      const sessions = await searchSessions(ctx, { query })
+      const events = await searchEvents(ctx, { query })
+      expect(new Set(sessions.items.map(hit => hit.header))).toEqual(expected)
+      expect(new Set(events.items.map(hit => hit.session))).toEqual(expected)
+    }
+  })
+
   it('excludes matching ids before ranking and paging across live and stored results', async () => {
     const stored = header('excluded-stored')
     TestPersistence.reset([{ meta: stored, events: messageEvents('needle needle needle', 20) }])
