@@ -27,7 +27,7 @@ English | [中文](README.zh.md)
 
 Use `ctx.sessionQuery` from application code when you need to read or search session history without touching the session service or a storage backend directly. The service is provided by a concrete backend plugin — the shipped composition mounts `@deepseek-ai/dsh-session-query-sqlite` ([README](../session-query-sqlite/README.md)) — so this package is never mounted alone. The query operations below are available on `ctx.sessionQuery` once a backend is composed.
 
-The incremental query implementation imports `SurfaceFoldAccumulator` from `@deepseek-ai/dsh-session`. Install the exact Session fork version declared by this package's packed peer dependency together with the matching SQLite backend; the official `0.2.1-rc.1` Session does not export that accumulator.
+Incremental queries import `SurfaceFoldAccumulator` from `@deepseek-ai/dsh-session-store`. Install the matching Session Store fork and SQLite query backend together; the official `0.3.0-rc.1` Session Store does not export this accumulator.
 
 ### What you can do
 
@@ -109,7 +109,7 @@ The service is built on one separation and three commitments:
 - **Live-preferred logical corpus.** Every read resolves one consistent observation: live `ctx.sessions` wins, optional `ctx.sessionPersistence` fills the rest, and conflicting immutable headers fail rather than merge.
 - **Owned results.** Exact-read results are detached clones; observations have explicit leases, and capture callbacks borrow the selected Session only while copying their own output.
 - **Exact reads concrete, search abstract.** Reads, filters, and traces are implemented here once; the two full-text methods are the only abstract surface a backend owns.
-- **One canonical surface interpreter.** `listEvents`, `readSurface`, and `traceEvent` use the `dsh-session` transitions with catalog message definitions; public observations retain store-definition preparation.
+- **One canonical surface interpreter.** `listEvents`, `readSurface`, and `traceEvent` use `dsh-session-store` transitions with catalog message definitions. Public observations use the Store's registered definitions.
 
 The decision history lives in the [unified service decision](../../../.agents/notes/archived/architecture/2026-07-23-unified-session-query-service.md), the [tracing note](../../../.agents/notes/archived/feature/2026-07-13-session-query-tracing.md), and the [SQLite provider note](../../../.agents/notes/archived/feature/2026-07-10-sqlite-session-query-provider.md).
 

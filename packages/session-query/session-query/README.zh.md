@@ -27,7 +27,7 @@ kind: "package-reference"
 
 当你需要读取或搜索会话历史、而不直接触碰会话服务或存储后端时，从应用代码使用 `ctx.sessionQuery`。该服务由具体后端插件提供——已发布组合挂载 `@deepseek-ai/dsh-session-query-sqlite`（[README](../session-query-sqlite/README.zh.md)）——因此本包从不单独挂载。一旦组合了后端，以下查询操作都可在 `ctx.sessionQuery` 上使用。
 
-增量 query 实现从 `@deepseek-ai/dsh-session` 导入 `SurfaceFoldAccumulator`。请同时安装本包打包后 peer 依赖精确声明的 Session fork 版本和匹配的 SQLite 后端；官方 `0.2.1-rc.1` Session 未导出该 accumulator。
+增量查询从 `@deepseek-ai/dsh-session-store` 导入 `SurfaceFoldAccumulator`。请同时安装匹配的 Session Store 分支包与 SQLite 查询后端；官方 `0.3.0-rc.1` 的 Session Store 不导出此累加器。
 
 ### 你可以做什么
 
@@ -109,7 +109,7 @@ pageEvents({ sessionId, afterSeq?, types?, limit, includeText? }) 每页只观�
 - **实时优先的逻辑语料库。** 每次读取都解析一个一致的观察：实时 `ctx.sessions` 优先，可选的 `ctx.sessionPersistence` 补充其余部分，冲突的不可变 header 宁可失败也不合并。
 - **自有结果。** 精确读取结果为独立克隆；observation 有显式租约，capture 回调仅在复制自有输出时借用所选 Session。
 - **精确读取具体，搜索抽象。** 读取、过滤与追踪在此只实现一次；两个全文方法是由后端拥有的唯一抽象表面。
-- **同一规范表层解释器。** `listEvents`、`readSurface` 与 `traceEvent` 使用 `dsh-session` 转换及 catalog 消息定义；公共观察保持 store 定义的 preparation。
+- **同一规范表层解释器。** `listEvents`、`readSurface` 与 `traceEvent` 使用 `dsh-session-store` 的表层转换和目录中的消息定义。公共观察使用 Store 注册的定义。
 
 决策历史记录在[统一服务决策](../../../.agents/notes/archived/architecture/2026-07-23-unified-session-query-service.md)、[追踪笔记](../../../.agents/notes/archived/feature/2026-07-13-session-query-tracing.md)与 [SQLite 提供方笔记](../../../.agents/notes/archived/feature/2026-07-10-sqlite-session-query-provider.md)中。
 
