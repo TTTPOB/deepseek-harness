@@ -9,13 +9,13 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 import { plan, officialVersion, packageManager } from './daily-driver-plan.mjs'
-import { stageArtifactOverrides } from './daily-driver-artifacts.mjs'
+import { artifactClosure, stageArtifactOverrides } from './daily-driver-artifacts.mjs'
 const expected = plan('access').packages
 const names = expected.map(pkg => pkg.name)
 const uiNames = names.filter(name => name.startsWith('@deepseek-ai/dsh-client-ui-'))
 const tarballs = process.argv.slice(2).map(path => resolve(path))
 assert.equal(tarballs.length, names.length,
-  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <webserver.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz> <authentication-token.tgz>')
+  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <webserver.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz> <authentication-token.tgz> <session-controller.tgz>')
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const runtime = await mkdtemp(join(tmpdir(), 'dsh-access-artifact-'))
 const home = join(runtime, 'home')
@@ -124,8 +124,17 @@ try {
     name: 'access-navigation-web-smoke', private: true, dependencies: {},
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
   }, null, 2) + '\n')
+  // The controller brings in forked peers owned by the other capability groups.
+  for (const pkg of artifactClosure(expected)) {
+    if (manifests.has(pkg.name)) continue
+    const archive = join(runtime, basename(plan('access').artifact(pkg)))
+    const packed = JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8' }))
+    assert.equal(packed.name, pkg.name)
+    assert.equal(packed.version, pkg.version)
+    manifests.set(pkg.name, packed)
+  }
   const incompatible = []
-  for (const name of names) {
+  for (const name of manifests.keys()) {
     const issue = boot.evaluatePluginCompatibility(manifests.get(name))
     if (issue) {
       assert.equal(issue.exempted, false)
@@ -138,7 +147,7 @@ try {
   }
   const exemptions = incompatible.length ? JSON.parse(await readFile(join(profile, 'compatibility.json'), 'utf8')) : {}
   assert.deepEqual(Object.keys(exemptions).sort(), incompatible.map(name => `${name}@${manifests.get(name).version}`).sort())
-  for (const name of names) {
+  for (const name of manifests.keys()) {
     const issue = boot.evaluatePluginCompatibility(manifests.get(name), exemptions)
     assert(!issue || issue.exempted, `${name} is admitted with the saved exact exemption`)
     if (issue) {
@@ -205,7 +214,7 @@ try {
       'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'script', 'sec-fetch-site': 'same-origin' })
     assert.equal(module.status, 200, `${name} advertised module URL is served`)
     assert(module.text.includes('__ModuleLoader__'), `${name} URL contains a real browser bundle`)
-    if (uiNames.includes(name)) {
+    if (uiNames.includes(name) || name === '@deepseek-ai/dsh-api-session-controller') {
       const installed = dirname(anchors.get(name).resolve(name + '/package.json'))
       const expected = executableSource(await readFile(join(installed, 'lib/client.js'), 'utf8'))
       assert(module.text.startsWith(expected), `${name} serves the installed fork executable`)

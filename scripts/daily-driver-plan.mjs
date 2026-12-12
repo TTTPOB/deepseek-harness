@@ -25,8 +25,8 @@ export const selections = {
     smoke: 'smoke-team-model-selection.mjs',
   },
   access: {
-    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token'],
-    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests'],
+    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token', 'packages/api/session-controller'],
+    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/api/session-controller/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests'],
     smoke: 'smoke-access-navigation.mjs',
   },
 }
