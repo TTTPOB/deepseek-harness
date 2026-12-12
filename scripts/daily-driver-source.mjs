@@ -27,7 +27,14 @@ if (command === 'install') {
   run(['exec', 'tsc-compat', '-b', 'packages/typert/generator/tsconfig.json',
     ...targets.map(target => `${target.path}/tsconfig.json`)])
   if (targets.some(target => target.dsh?.client)) {
-    // Browser bundles inline cosmokit from its bundled entry, not tsc's lib/types output.
+    // Browser bundles resolve inline libraries through their published JavaScript entries.
+    if (targets.some(target => target.path === 'packages/api/session-controller' || target.path === 'packages/client/remote-connection')) {
+      for (const directory of ['brand', 'values', 'crypto', 'error']) {
+        const path = 'packages/util/' + directory
+        const { name } = JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'))
+        run(['exec', 'tsdown', '--config-loader', 'native', '--workspace', path, '-F', name, '--env.DSH_BUILD_FACE', 'host'])
+      }
+    }
     run(['exec', 'tsdown', '--config-loader', 'native', '--workspace', 'vendor/cosmokit',
       '-F', '@deepseek-ai/cosmokit', '--env.DSH_BUILD_FACE', 'host'])
   }

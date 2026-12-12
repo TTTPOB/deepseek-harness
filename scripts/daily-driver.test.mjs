@@ -92,10 +92,13 @@ if (process.env.FAIL_GENERATION && args.includes('scripts/generate-typert.ts')) 
           'packages/typert/generator/tsconfig.json', ...packages.map(pkg => `${pkg.directory}/tsconfig.json`),
         ])
         const bundles = calls.filter(args => args.includes('tsdown')).map(args => args[args.indexOf('--workspace') + 1])
-        assert.deepEqual(bundles, [
-          ...packages.some(pkg => pkg.dsh?.client) ? ['vendor/cosmokit'] : [],
-          ...packages.map(pkg => pkg.directory),
-        ])
+        const prerequisites = bundles.slice(0, -packages.length)
+        assert.deepEqual(bundles.slice(-packages.length), packages.map(pkg => pkg.directory))
+        assert.equal(prerequisites.includes('vendor/cosmokit'), packages.some(pkg => pkg.dsh?.client))
+        assert(prerequisites.every(path => path === 'vendor/cosmokit' || path.startsWith('packages/util/')))
+        if (packages.some(pkg => pkg.directory === 'packages/api/session-controller')) {
+          assert(prerequisites.includes('packages/util/error'), 'the browser must inline the Typert error library')
+        }
         assert.deepEqual(calls.filter(args => args.includes('pack')).map(args => args[args.indexOf('--dir') + 1]),
           packages.map(pkg => pkg.directory))
       }

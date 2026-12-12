@@ -20,13 +20,13 @@ export const selections = {
     smoke: 'smoke-core-packages.mjs',
   },
   'team-model-selection': {
-    packages: ['packages/subagent/subagent', 'packages/subagent/tool-subagent', 'packages/subagent/tool-subagent-control'],
-    tests: ['packages/subagent/subagent/tests', 'packages/subagent/tool-subagent/tests', 'packages/subagent/tool-subagent-control/tests', 'packages/client/ui-settings-subagent/tests', 'packages/jobs/jobs-local/tests'],
+    packages: ['packages/subagent/subagent', 'packages/subagent/tool-subagent', 'packages/subagent/tool-subagent-control', 'packages/jobs/jobs', 'packages/jobs/jobs-local', 'packages/jobs/tool-jobs'],
+    tests: ['packages/subagent/subagent/tests', 'packages/subagent/tool-subagent/tests', 'packages/subagent/tool-subagent-control/tests', 'packages/client/ui-settings-subagent/tests', 'packages/jobs/jobs-local/tests', 'packages/jobs/jobs/tests', 'packages/jobs/tool-jobs/tests'],
     smoke: 'smoke-team-model-selection.mjs',
   },
   access: {
-    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token', 'packages/api/session-controller'],
-    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/api/session-controller/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests'],
+    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token', 'packages/api/session-controller', 'packages/client/remote-connection'],
+    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/api/session-controller/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests', 'packages/client/remote-connection/tests'],
     smoke: 'smoke-access-navigation.mjs',
   },
 }

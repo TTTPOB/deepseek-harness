@@ -15,7 +15,7 @@ const names = expected.map(pkg => pkg.name)
 const uiNames = names.filter(name => name.startsWith('@deepseek-ai/dsh-client-ui-'))
 const tarballs = process.argv.slice(2).map(path => resolve(path))
 assert.equal(tarballs.length, names.length,
-  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <webserver.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz> <authentication-token.tgz> <session-controller.tgz>')
+  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <webserver.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz> <authentication-token.tgz> <session-controller.tgz> <remote-connection.tgz>')
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const runtime = await mkdtemp(join(tmpdir(), 'dsh-access-artifact-'))
 const home = join(runtime, 'home')
@@ -94,7 +94,8 @@ try {
       const browserEntry = typeof entry === 'string' ? entry : entry.browser ?? entry.default
       const clientBundle = await readFile(join(dirname(manifest), browserEntry), 'utf8')
       assert(clientBundle.includes('__ModuleLoader__'), `${name} has a browser bundle`)
-      assert(!clientBundle.includes('require("@deepseek-ai/cosmokit")'), `${name} inlines cosmokit`)
+      assert.doesNotMatch(clientBundle, /require\(["'`]@deepseek-ai\/(?:cosmokit|dsh-(?:error|brand|util-[\w-]+))["'`]\)/,
+        `${name} must inline private libraries absent from the browser module table`)
     }
   }
   stage = 'modal and terminal declarations'
@@ -204,7 +205,7 @@ try {
   const rawBoot = /globalThis\["__DSH_BOOT__"\] = ([\s\S]*?)<\/script>/u.exec(page.text)?.[1]
   assert(rawBoot, 'actual Web page injects __DSH_BOOT__')
   const graph = JSON.parse(rawBoot)
-  const required = [names[0], '@deepseek-ai/dsh-api-gateway', ...uiNames,
+  const required = [names[0], '@deepseek-ai/dsh-api-gateway', '@deepseek-ai/dsh-client-remote-connection', ...uiNames,
     '@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-api-job-controller',
     '@deepseek-ai/dsh-api-terminal-controller', '@deepseek-ai/dsh-api-workspace-controller']
   for (const name of required) {
@@ -214,9 +215,10 @@ try {
       'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'script', 'sec-fetch-site': 'same-origin' })
     assert.equal(module.status, 200, `${name} advertised module URL is served`)
     assert(module.text.includes('__ModuleLoader__'), `${name} URL contains a real browser bundle`)
-    if (uiNames.includes(name) || name === '@deepseek-ai/dsh-api-session-controller') {
+    if (anchors.has(name)) {
       const installed = dirname(anchors.get(name).resolve(name + '/package.json'))
-      const expected = executableSource(await readFile(join(installed, 'lib/client.js'), 'utf8'))
+      const entry = manifests.get(name).exports['./client']
+      const expected = executableSource(await readFile(join(installed, typeof entry === 'string' ? entry : entry.browser ?? entry.default), 'utf8'))
       assert(module.text.startsWith(expected), `${name} serves the installed fork executable`)
     }
   }
