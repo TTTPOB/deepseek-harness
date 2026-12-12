@@ -76,6 +76,8 @@ export interface JobView {
   readonly owner?: SessionId
   /** Producer-owned cap for complete model-facing notices and reads, in UTF-8 bytes. */
   readonly outputLimitBytes?: number
+  /** False when the owner was interrupted and this job must not wake it on settlement. */
+  readonly notifyOwner?: false
   /** Current lifecycle state. */
   readonly status: JobStatus
   /** The producer's live progress line (`3/10`, the current phase); cleared at settlement. */

@@ -159,9 +159,11 @@ export abstract class JobRegistry extends Service {
    * @param id - job to cancel.
    * @param caller - killing session checked against the owner.
    * @param reason - cancellation reason forwarded verbatim to the producer.
+   * @param options - suppress the completion notice when stopping the owner's work. The job still settles
+   *   and releases waiters. Suppression stays with that job even if the owner starts another Turn.
    * @returns `requested` for live work, otherwise `already-finished`.
    */
-  abstract kill(id: JobId, caller?: SessionId, reason?: string): 'requested' | 'already-finished'
+  abstract kill(id: JobId, caller?: SessionId, reason?: string, options?: { notifyOwner: false }): 'requested' | 'already-finished'
 
   /**
    * Wait for settlement or timeout without cancelling the job. Caller abort

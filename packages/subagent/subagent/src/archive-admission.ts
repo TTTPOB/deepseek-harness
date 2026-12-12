@@ -1,6 +1,6 @@
 /**
  * The `subagent` family of the Workspace registry's archive admission: which
- * subagent descendants of a Session are still inside a turn, and how they
+ * subagent descendants of a Session still have a Turn or jobs, and how they
  * stop when the Session is archived with its work. Archived ancestors also
  * block later model steps, including when their Sessions have been released.
  *
@@ -21,15 +21,19 @@ import type { SubagentIdentityProjection } from './projection-types.ts'
  * @param ctx - context carrying the Agent registry.
  * @param residentAncestors - verified creation ancestors for an exact managed Agent, absent before publication or for unmanaged Agents.
  * @param identityOf - ready service-owned descriptor identity reader; absent or invalid descriptors yield no identity.
+ * @param hasJobs - whether a descendant still owns running or stopping jobs.
+ * @param stopJobs - cancel the descendant's jobs without waking it.
  */
 export function installSubagentArchiveAdmission(
   ctx: Context,
   residentAncestors: (agent: Agent) => readonly SessionId[] | undefined,
   identityOf: (session: Session) => SubagentIdentityProjection | undefined,
+  hasJobs: (child: Agent) => boolean,
+  stopJobs: (child: Agent) => void,
 ): void {
   const ancestorsOf = (agent: Agent): readonly SessionId[] => residentAncestors(agent) ?? headerAncestors(ctx, agent)
   const runningDescendants = (sessionId: SessionId): Agent[] => ctx.agents.list()
-    .filter(agent => agent.status === 'running' && ancestorsOf(agent).includes(sessionId))
+    .filter(agent => ancestorsOf(agent).includes(sessionId) && (agent.status === 'running' || hasJobs(agent)))
   ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
     const running = runningDescendants(sessionId)
     const rest = await next()
@@ -40,6 +44,7 @@ export function installSubagentArchiveAdmission(
   ctx.on('workspace/session-stop', ({ sessionId }) => {
     for (const child of runningDescendants(sessionId)) {
       try {
+        stopJobs(child)
         child.cancel({ kind: 'parent' })
       } catch (error: unknown) {
         // One child refusing its cancel must not keep its siblings running for an archived parent.

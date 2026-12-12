@@ -423,7 +423,7 @@ export function apply(ctx: Context, config: Config): void {
     // this settlement; only a settlement no caller collected is held for a
     // released read that has not committed yet. Holding an already-delivered
     // settlement would repeat it when that read never commits.
-    if (killedByModel.delete(event.job.id) || event.awaited) return
+    if (killedByModel.delete(event.job.id) || event.awaited || event.job.notifyOwner === false) return
     if (releasedReads.has(event.job.id)) {
       suppressedSettlements.set(event.job.id, event)
       return

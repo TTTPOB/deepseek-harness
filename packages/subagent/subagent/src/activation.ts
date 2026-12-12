@@ -84,7 +84,7 @@ export type ActivationResource =
     readonly handle: AgentHandle
     /** Output since the last Turn that ended with unfinished jobs. */
     output: AssistantOutputFold
-    /** Explicit cancellation releases an idle Job owner through normal Agent disposal. */
+    /** An owner stop aborts this result unless a later Turn starts on parked or new input. */
     jobsInterrupted?: true
     /** {@link foldConsumedWorkForEvent} state over the same events; `undefined` before the first. */
     work: ConsumedWorkFoldState | undefined

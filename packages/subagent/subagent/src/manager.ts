@@ -11,7 +11,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
-import type {} from '@deepseek-ai/dsh-jobs'
+import type { JobView } from '@deepseek-ai/dsh-jobs'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -54,10 +54,10 @@ import { AssistantOutputFold } from './assistant-output.ts'
 import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
 
 /** A Session can see unowned jobs too, but disposing it only cancels its own. */
-function hasActiveJobs(child: Agent): boolean {
-  return child.ctx.get('jobs')?.list(child.id).some(job =>
+function activeJobs(child: Agent): JobView[] {
+  return child.ctx.get('jobs')?.list(child.id).filter(job =>
     job.owner === child.id && (job.status === 'running' || job.status === 'stopping'),
-  ) === true
+  ) ?? []
 }
 
 /** Resolve and compare directory identities on the same execution host. */
@@ -209,12 +209,15 @@ export class SubagentManager {
       if (activation?.kind !== 'local' || activation.handle.agent.session !== session) return
       foldLocalResult(activation, event)
       // A later job wake can fail before writing any assistant message.
-      if (event.type === 'turn/end' && hasActiveJobs(activation.handle.agent)) activation.output = new AssistantOutputFold()
+      if (event.type === 'turn/end' && activeJobs(activation.handle.agent).some(job => job.notifyOwner !== false)) {
+        activation.output = new AssistantOutputFold()
+      }
+      if (event.type === 'turn/start') delete activation.jobsInterrupted
     }, { global: true })
     installSubagentArchiveAdmission(ctx, (agent) => {
       const activation = this.resident.get(agent.id)
       return activation !== undefined && activationAgent(activation) === agent ? activation.ancestors : undefined
-    }, session => host.identityOf(session))
+    }, session => host.identityOf(session), child => activeJobs(child).length > 0, child => this.stopJobs(child))
     ctx.on('agent/disposed', ({ agent }) => {
       this.closingRoots.delete(agent)
       const activation = this.resident.get(agent.id)
@@ -277,15 +280,32 @@ export class SubagentManager {
     const kind = authority.kind === 'user' ? 'user' : 'parent'
     if (activation.kind === 'local') {
       const child = activation.handle.agent
-      if (hasActiveJobs(child)) {
-        activation.jobsInterrupted = true
-        this.wake(activation)
-      }
+      this.stopJobs(child)
       child.cancel({ kind }, { keepInbox: true })
     } else {
       activation.controller.abort({ kind })
       // The settlement observer reports teardown failures.
       void this.dispose(activation).catch(() => undefined)
+    }
+  }
+
+  /** Stop this owner's current jobs even if parked input prevents Agent disposal. */
+  private stopJobs(child: Agent): void {
+    const registry = child.ctx.get('jobs')
+    if (registry === undefined) return
+    const jobs = activeJobs(child)
+    if (jobs.length === 0) return
+    const activation = this.resident.get(child.id)
+    if (activation?.kind === 'local' && activation.handle.agent === child) {
+      activation.jobsInterrupted = true
+      this.wake(activation)
+    }
+    for (const job of jobs) {
+      try {
+        registry.kill(job.id, child.id, 'subagent stopped', { notifyOwner: false })
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`subagent: cancelling job "${job.id}" failed: ${failureMessage(error)}`)
+      }
     }
   }
 
@@ -1294,7 +1314,7 @@ export class SubagentManager {
     if (activation.poke !== observation) return 'retry'
     const inbox = activation.handle.agent.inbox
     if (activation.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
-    if (activation.failureAt === undefined && !activation.jobsInterrupted && hasActiveJobs(activation.handle.agent)) return 'wait'
+    if (activation.failureAt === undefined && activeJobs(activation.handle.agent).length > 0) return 'wait'
     return 'ready'
   }
 
@@ -1327,7 +1347,7 @@ export class SubagentManager {
           await this.flushFinalState(activation)
         }
         result = captureLocalResult(activation)
-        if (activation.jobsInterrupted || (stop && hasActiveJobs(activation.handle.agent))) {
+        if (activation.jobsInterrupted || (stop && activeJobs(activation.handle.agent).length > 0)) {
           result = { output: [], stopReason: 'aborted' }
         }
       }

@@ -103,6 +103,8 @@ interface TrackedJob {
   killReason: string | undefined
   /** Set once a kill or teardown cancel ran; settlement reports it as the cause. */
   settleCause: JobSettleCause | undefined
+  /** An owner stop suppresses only this job's completion notice. */
+  notifyOwner?: false
   /** Resolves once the terminal record is committed and announced. */
   settled: Promise<void>
   /** Resolver for {@link settled}, called by the first effective settlement. */
@@ -344,8 +346,8 @@ export class LocalJobRegistry extends JobRegistry {
     return job.ring.readFrom(from)
   }
 
-  kill(id: JobId, caller?: SessionId, reason?: string): 'requested' | 'already-finished' {
-    return this.killJob(this.expect(id, caller), reason)
+  kill(id: JobId, caller?: SessionId, reason?: string, options?: { notifyOwner: false }): 'requested' | 'already-finished' {
+    return this.killJob(this.expect(id, caller), reason, options)
   }
 
   async wait(id: JobId, timeoutMs: number, caller?: SessionId, signal?: AbortSignal): Promise<JobView> {
@@ -439,6 +441,7 @@ export class LocalJobRegistry extends JobRegistry {
       ...owner !== undefined ? { owner } : {},
       ...job.outputLimitBytes !== undefined ? { outputLimitBytes: job.outputLimitBytes } : {},
       status: job.status,
+      ...job.notifyOwner === false ? { notifyOwner: false as const } : {},
       ...job.state.progress !== undefined ? { progress: job.state.progress } : {},
       ...job.detail !== undefined ? { detail: job.detail } : {},
       ...job.exitCode !== undefined ? { exitCode: job.exitCode } : {},
@@ -497,10 +500,16 @@ export class LocalJobRegistry extends JobRegistry {
     }
   }
 
-  private killJob(job: TrackedJob, reason?: string): 'requested' | 'already-finished' {
+  private killJob(job: TrackedJob, reason?: string, options?: { notifyOwner: false }): 'requested' | 'already-finished' {
     if (isTerminal(job.status)) return 'already-finished'
+    // A repeated owner stop must not signal the same producer twice.
+    if (options?.notifyOwner === false && job.status === 'stopping') {
+      job.notifyOwner = false
+      return 'requested'
+    }
     // Cancel first so a throw leaves lifecycle state unchanged.
     job.cancel(reason)
+    if (options?.notifyOwner === false) job.notifyOwner = false
     job.status = 'stopping'
     // Last writer wins on purpose: the detail reports the latest kill intent.
     if (reason !== undefined) job.killReason = reason

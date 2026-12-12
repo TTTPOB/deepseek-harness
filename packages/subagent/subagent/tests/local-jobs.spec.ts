@@ -6,6 +6,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { JobOutcome } from '@deepseek-ai/dsh-jobs'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { expect, it, vi } from 'vitest'
@@ -14,7 +15,7 @@ import SubagentRuntime, { NO_START_CAPABILITIES } from '../src/index.ts'
 import { mountLocalActivations } from './local-activation.ts'
 import { loadStoredSession } from './persistence-helpers.ts'
 
-async function setup({ failWake = false, stopping = false } = {}) {
+async function setup({ failWake = false, stopping = false, resume = false, busy = false } = {}) {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   await mountLocalActivations(ctx)
@@ -25,7 +26,11 @@ async function setup({ failWake = false, stopping = false } = {}) {
   ctx.subagents.registerProvider({
     name: 'local', capabilities: NO_START_CAPABILITIES, inheritsParentContext: false, continuable: true,
   })
-  const adapter = new MockAdapter([textResponse('intermediate answer'), ...failWake ? [] : [textResponse('final answer')]])
+  const adapter = new MockAdapter([
+    busy ? 'hang' : textResponse('intermediate answer'),
+    ...resume ? [textResponse('waiting again')] : [],
+    ...failWake ? [] : [textResponse('final answer')],
+  ])
   ctx.llm.registerAdapter(['mock'], adapter)
   const { agent: parent } = await ctx.agents.create({
     sessionId: brandString<SessionId>('job-parent'), agentOptions: { provider: 'mock', model: 'mock' },
@@ -53,13 +58,17 @@ async function setup({ failWake = false, stopping = false } = {}) {
     prompt: [{ type: 'text', text: 'start work' }],
   })
   const child = ctx.agents.get(activation.childId)!
+  if (busy) {
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    return { ctx, parent, child, activation, done, cancel, notices, adapter }
+  }
   await child.whenIdle()
   // An eager close first waits for the final persistence flush. Cross that
   // checkpoint before releasing the producer, so a premature disposal is observable.
   await setImmediate()
   await ctx.sessions.flush(child.session)
   await setImmediate()
-  return { ctx, parent, child, activation, done, cancel, notices }
+  return { ctx, parent, child, activation, done, cancel, notices, adapter }
 }
 
 it.each([false, true])('waits for its own Job, delivers only the wake Turn output (failWake=%s)', async (failWake) => {
@@ -97,6 +106,65 @@ it('releases a stopping Job even when a waiter suppresses its completion notice'
   expect((await waiting).status).toBe('killed')
   expect((await activation.result).output).toEqual([])
   expect(ctx.agents.get(child.id)).toBeUndefined()
+})
+
+it.each([false, true])('interrupts without waking parked input, then reports new work (busy=%s)', async (busy) => {
+  const { ctx, child, parent, activation, cancel, notices, adapter } = await setup({ resume: true, busy })
+  const correction = createUserMessage({ content: [{ type: 'text', text: 'keep queued' }], source: { kind: 'user' } })
+  if (busy) child.steer(correction)
+  else child.inject(correction)
+  const original = ctx.jobs.list(child.id)[0]!
+  ctx.subagents.interrupt(child.id, busy ? { kind: 'user' } : { kind: 'ancestor', agent: parent })
+  await child.whenIdle()
+  expect(cancel).toHaveBeenCalledOnce()
+  await setImmediate()
+  expect(ctx.jobs.list(child.id).find(job => job.id === original.id)?.status).toBe('killed')
+  expect(child.inbox.nextStep.map(message => message.id)).toEqual([correction.id])
+  expect(adapter.requests).toHaveLength(1)
+
+  const nextJob = Promise.withResolvers<JobOutcome>()
+  const cancelNext = vi.fn(() => { nextJob.resolve({ status: 'killed' }) })
+  const started = Promise.withResolvers<void>()
+  const off = ctx.on('agent/pre-step', ({ agent }, next) => {
+    if (agent === child) {
+      off()
+      ctx.jobs.start({ kind: 'bash', label: 'new work', owner: child.id, run: () => ({
+        done: nextJob.promise, cancel: cancelNext,
+      }) })
+      started.resolve()
+    }
+    return next()
+  })
+  await ctx.subagents.sendMessage(parent, child.id, [{ type: 'text', text: 'resume' }], { signal: new AbortController().signal })
+  await started.promise
+  await child.whenIdle()
+  await setImmediate()
+  await ctx.sessions.flush(child.session)
+  await setImmediate()
+  expect(cancelNext).not.toHaveBeenCalled()
+  expect(notices).toEqual([])
+  nextJob.resolve({ status: 'completed' })
+  expect(await activation.result).toMatchObject({ stopReason: 'completed', output: [{ type: 'text', text: 'final answer' }] })
+  expect(notices).toHaveLength(1)
+  expect(notices[0]).toContain('final answer')
+  expect(notices[0]).not.toContain('waiting again')
+})
+
+it('reports an idle job owner to ancestor archive admission and stops only its work', async () => {
+  const { ctx, child, parent, activation, cancel, adapter } = await setup()
+  const unrelated = Promise.withResolvers<JobOutcome>()
+  const cancelOther = vi.fn(() => { unrelated.resolve({ status: 'killed' }) })
+  ctx.jobs.start({ kind: 'bash', label: 'unowned', run: () => ({ done: unrelated.promise, cancel: cancelOther }) })
+  expect(child.status).toBe('idle')
+  const request = { sessionId: parent.id }
+  expect(await ctx.waterfall('workspace/session-activity', request, () => Promise.resolve([])))
+    .toEqual([{ kind: 'subagent', items: [{ id: child.id, label: 'child' }] }])
+  child.inject(createUserMessage({ content: [{ type: 'text', text: 'discard on archive' }], source: { kind: 'user' } }))
+  await ctx.parallel('workspace/session-stop', request)
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(await activation.result).toEqual({ stopReason: 'aborted', output: [] })
+  expect(adapter.requests).toHaveLength(1)
+  expect(cancelOther).not.toHaveBeenCalled()
 })
 
 it.each(['interrupt', 'dispose'])('%s cancels live work without reporting an intermediate answer', async (operation) => {
