@@ -128,6 +128,8 @@ session.deriveMessages()         // the derived model history
 
 [日志格式](../session/README.zh.md#event-types-and-the-log-format)规定每种事件类型所需的 `surfaceOp` 与 `sourceEventSeqs`，违反格式的追加会抛出错误。被拒绝的追加不会改变日志、派生状态或事件流。
 
+`SurfaceFoldAccumulator` 从序号 0 起按顺序接收调用方保留的不可变事件。每次捕获只需追加上次切点后的事件。`nodes` 和 `projectedMessages` 随追加更新；如需保留某个切点的结果，请复制它们。`append` 返回独立的替换记录，其中只包含实际被遮蔽的节点。
+
 ### 读取日志
 
 `session.seq` 无需物化数组即可读取当前日志长度，`session.eventAt(seq)` 按序列号读取单个已接受且深度冻结的事件。`session.snapshotEvents(fromSeq?, toSeqExclusive?)` 会物化半开区间的冻结稳定快照；当前完整快照会缓存到下一次追加。`eventAt()`、`snapshotEvents()` 和 `ownEvents()` 已弃用：现有逻辑可以暂不迁移，但禁止新增生产调用。仓库测试文件可以在限定范围的 lint 豁免下使用这三个读取方法（[策略](../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.zh.md)）。只需要长度的调用方使用 `seq`。

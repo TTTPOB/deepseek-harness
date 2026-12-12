@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-surface-retained-prefix.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-12-surface-retained-prefix.md
+/agent-note-reusing-a-captured-session-surface-prefix:
+  en: d458ad2184173d36
+  zh: 393baff598a62e25
+/agent-note-reusing-a-captured-session-surface-prefix/problem:
+  en: d63a816e8dbb9477
+  zh: b5f038cf0b5e0a10
+/agent-note-reusing-a-captured-session-surface-prefix/decision:
+  en: 3b0d86fe5753d9aa
+  zh: b6af2ee71500707a
+/agent-note-reusing-a-captured-session-surface-prefix/alternatives-considered:
+  en: 0757770107a0e82d
+  zh: 9c9641ffb3a92c90
+/agent-note-reusing-a-captured-session-surface-prefix/consequences:
+  en: 7446603ad1fadcaa
+  zh: 940e79a99e21e3c1

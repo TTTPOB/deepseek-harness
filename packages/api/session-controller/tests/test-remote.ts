@@ -215,11 +215,11 @@ new MemorySessionDataService(detachedContext)
 /**
  * Detached Session data members for a hand-built Observation over an unseeded header.
  * @param header - header the Observation reports.
- * @returns `data`, whose state reads fold in memory.
+ * @returns the in-memory data view and its matching range reader.
  */
-export function observationData(header: SessionHeader): Pick<SessionObservation, 'data'> {
+export function observationData(header: SessionHeader): Pick<SessionObservation, 'data' | 'readEvents'> {
   const data = new ArraySessionData(checkSessionLog(header.id, header, undefined, undefined, 'snapshot'), detachedContext.sessionData).readonlyView()
-  return { data }
+  return { data, readEvents: (from, to) => data.snapshotEvents(from, to) }
 }
 
 /**

@@ -220,7 +220,7 @@ export class SessionController extends TypertRemoteService {
    * Search visible Session content without resuming an Agent. A non-owner
    * receives only the hits whose Session `allows()` admits; `hasMore`
    * describes the bounded result before that filtering.
-   * @param request - literal message-content query.
+   * @param request - full-text message-content query.
    * @param signal - cancellation for list and search reads.
    * @returns authorized bounded Session search results.
    */

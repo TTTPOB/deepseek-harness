@@ -8,7 +8,7 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
@@ -19,7 +19,7 @@ import {
   ApiSessionAgentController,
   ApiSessionCwdConflict,
 } from '../src/agent.ts'
-import { attachStoredSession, installSessionReadTestServices, mountTestPersistence, storeSession } from './test-remote.ts'
+import { attachStoredSession, installSessionReadTestServices, mountTestPersistence, observationData, storeSession } from './test-remote.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 const roots: Context[] = []
@@ -73,12 +73,14 @@ function observationOf(meta: SessionHeader): SessionObservation {
   return {
     source: 'prepared',
     header: meta,
+    ...observationData(meta),
+    inheritedEventCount: SessionLogOffset(0),
     events: [],
     cursor: -1,
-    projections: { asOfSeq: -1, values: {} },
+    projections: { asOfSeq: -1, values: {}, meta: {} },
     retain: vi.fn(),
     [Symbol.dispose]: vi.fn(),
-  } as unknown as SessionObservation
+  }
 }
 
 function unpublishedAgent(ctx: Context, meta: SessionHeader): Agent {
@@ -201,14 +203,16 @@ describe('ApiSession Agent lookup and recovery', () => {
   it('requires projected observations before activation', async () => {
     const { agents } = await harness()
     const meta = header('unprojected-observation')
-    const observed = {
+    const observed: SessionObservation = {
       source: 'prepared',
       header: meta,
+      ...observationData(meta),
+      inheritedEventCount: SessionLogOffset(0),
       events: [],
       cursor: -1,
       retain: vi.fn(),
       [Symbol.dispose]: vi.fn(),
-    } as unknown as SessionObservation
+    }
 
     expect(() => agents.presetForObservation(observed)).toThrow(
       'Agent activation requires a projected Session observation',

@@ -128,6 +128,8 @@ Plugins declare content-changing events with `@messageProjection` and register a
 
 The [log format](../session/README.md#event-types-and-the-log-format) defines the `surfaceOp` and `sourceEventSeqs` that each event type requires, and an append that breaks it throws. Rejected appends do not change the log, derived state, or event feed.
 
+`SurfaceFoldAccumulator` takes the caller’s immutable events in sequence from zero. Each capture needs only the events since the previous cut. Copy `nodes` and `projectedMessages` to retain a result at a particular cut: both views advance on append. `append` returns a detached replacement record listing only the nodes actually shadowed.
+
 ### Read the log
 
 `session.seq` reads the current log length without materializing an array, and `session.eventAt(seq)` reads one accepted, deeply frozen event by sequence number. `session.snapshotEvents(fromSeq?, toSeqExclusive?)` materializes a frozen, stable snapshot of a half-open range; a complete current snapshot is cached until the next append. `eventAt()`, `snapshotEvents()`, and `ownEvents()` are deprecated: existing logic may remain unmigrated for now, but new production calls are prohibited. Repository test files may use these three readers under their scoped lint allowance ([policy](../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md)). Callers that only need a length use `seq`.

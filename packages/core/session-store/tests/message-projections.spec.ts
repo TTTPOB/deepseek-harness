@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
-import SessionStore, { foldSurface } from '../src/index.ts'
+import SessionStore, { foldSurface, SurfaceFoldAccumulator } from '../src/index.ts'
 import { type SessionId, SessionSeq, SessionLogOffset, deriveEventMessage } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionMessageProjection } from '@deepseek-ai/dsh-session'
 import { MESSAGE_PROJECTION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
@@ -52,7 +52,15 @@ describe('plugin-owned message projections', () => {
 
   it('applies generic decisions atomically and replays them through detached folds', async () => {
     const ctx = await memoryContext()
-    const definitions = [projection]
+    let calls = 0
+    const counted: typeof projection = {
+      ...projection,
+      project(event, context) {
+        calls += 1
+        return projection.project(event, context)
+      },
+    }
+    const definitions = [counted]
     const session = (await fixtureSession(ctx, brandString<SessionId>('pure'), undefined, undefined, undefined, definitions))
     const source = input(session)
     const original = session.deriveMessages()
@@ -62,6 +70,7 @@ describe('plugin-owned message projections', () => {
     expect(session.deriveMessages()[0]?.content).toEqual([{ type: 'text', text: 'projected' }])
     expect(session.surface.replaceGeneration).toBe(0)
     expect(session.surface.contentGeneration).toBe(1)
+    expect(calls).toBe(2)
     const folded = foldSurface(session.snapshotEvents(), definitions)
     expect(deriveEventMessage(source, folded.projectedMessages)).toEqual(session.deriveMessages()[0])
     expect(source.data.content).toEqual([{ type: 'text', text: 'original' }])
@@ -84,6 +93,62 @@ describe('plugin-owned message projections', () => {
       expect(session.deriveMessages()[0]?.content).toEqual([{ type: 'text', text }])
       expect(session.surface.contentGeneration).toBe(1)
     }
+  })
+
+  it('keeps a failed projection retryable and advances borrowed views only on acceptance', async () => {
+    const ctx = await memoryContext()
+    const session = await fixtureSession(ctx, brandString<SessionId>('retry'), undefined, undefined, undefined, [projection])
+    const source = input(session)
+    const decision = session.append('test/project', { seq: source.seq, text: 'accepted' })
+    const events = session.snapshotEvents()
+    const accumulator = new SurfaceFoldAccumulator([projection])
+    const nodes = accumulator.nodes
+    const messages = accumulator.projectedMessages
+    expect(() => accumulator.append(decision, events)).toThrow(/not contiguous/)
+    accumulator.append(source, events)
+    expect(() => accumulator.append({ ...decision, data: { seq: source.seq, text: 'reject' } }, events)).toThrow('rejected decision')
+    expect(accumulator.nextSeq).toBe(decision.seq)
+    expect(nodes).toEqual([source.seq])
+    expect(messages.size).toBe(0)
+    accumulator.append(decision, events)
+    expect(deriveEventMessage(source, messages)).toEqual(session.deriveMessages()[0])
+    expect(accumulator.nextSeq).toBe(events.length)
+  })
+
+  it('folds nested replacements at each captured prefix and reports only shadowed nodes', async () => {
+    const ctx = await memoryContext()
+    const session = await fixtureSession(ctx, brandString<SessionId>('prefix'), undefined, undefined, undefined, [projection])
+    const first = input(session)
+    const second = input(session)
+    const decision = session.append('test/project', { seq: first.seq, text: 'changed' })
+    const last = input(session)
+    const summary = session.append('user/message', first.data, {
+      surfaceOp: { op: 'replace', startSeq: first.seq, endSeq: second.seq },
+      sourceEventSeqs: [first.seq, second.seq, decision.seq],
+    })
+    const final = session.append('user/message', second.data, {
+      surfaceOp: { op: 'replace', startSeq: summary.seq, endSeq: last.seq },
+      sourceEventSeqs: [summary.seq, last.seq, decision.seq],
+    })
+    const prefix: SessionEvent[] = []
+    const accumulator = new SurfaceFoldAccumulator([projection])
+    const manager = new SurfaceManager(prefix, undefined, [projection])
+    const replacements = []
+    for (const event of session.snapshotEvents()) {
+      prefix.push(event)
+      const replacement = accumulator.append(event, prefix)
+      if (replacement !== undefined) replacements.push(replacement)
+      const complete = foldSurface(prefix, [projection])
+      expect(accumulator.nodes).toEqual(manager.nodes)
+      expect(accumulator.nodes).toEqual(complete.nodes)
+      expect(replacements).toEqual(complete.replacements)
+      for (const seq of accumulator.nodes) {
+        const original = prefix[seq]!
+        expect(deriveEventMessage(original, accumulator.projectedMessages)).toEqual(manager.deriveEventMessage(original))
+      }
+    }
+    expect(accumulator.nodes).toEqual([final.seq])
+    expect(replacements.map(item => item.shadowedSeqs)).toEqual([[first.seq, second.seq], [summary.seq, last.seq]])
   })
 
   it('registers by fiber and refuses cached or pending decisions after disposal', async () => {
@@ -118,7 +183,15 @@ describe('plugin-owned message projections', () => {
     ctx.effect(() => ctx.sessions.enter(restored))
     ctx.sessions.announce(restored)
     expect(restored.deriveMessages()).toEqual(before)
+    const accumulator = new SurfaceFoldAccumulator(ctx.sessions.messageProjections)
+    const events = live.snapshotEvents()
+    for (const event of events) accumulator.append(event, events)
+    expect(deriveEventMessage(source, accumulator.projectedMessages)).toEqual(before[0])
     await fiber.dispose()
+    expect(() => accumulator.nodes).toThrow(/was removed or replaced/)
+    expect(() => accumulator.projectedMessages).toThrow(/was removed or replaced/)
+    expect(() => accumulator.append({ type: 'turn/start', seq: SessionSeq(events.length), time: 0, data: { turn: 1 } }, events))
+      .toThrow(/was removed or replaced/)
     expect(ctx.sessions.messageProjections).toEqual([])
     for (const session of [live, pending, child, restored]) {
       expect(() => session.deriveMessages()).toThrow(/was removed or replaced/)

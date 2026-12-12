@@ -47,7 +47,7 @@ import { replaySurfaceEvents } from './validation.ts'
 
 export { SessionPreparation } from './preparation.ts'
 export type { SessionPreparationOptions } from './preparation.ts'
-export { foldSurface } from './surface.ts'
+export { foldSurface, SurfaceFoldAccumulator } from './surface.ts'
 export { canonicalHeader, headerEquals } from './request-header.ts'
 export { validateSessionLog } from './validation.ts'
 
