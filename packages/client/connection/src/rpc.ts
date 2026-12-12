@@ -115,6 +115,12 @@ export interface AuthenticationProvider {
    * @returns a provider-owned Peer, or undefined to try the next provider.
    */
   authenticate(request: ConnectionTrustRequest): PeerScope | undefined
+  /**
+   * Prevent an independent ingress identity from replacing a released credential.
+   * @param request - request declined by this verifier.
+   * @returns whether the credential belongs to a specific Peer even after release.
+   */
+  ownsCredential?(request: ConnectionTrustRequest): boolean
 }
 
 /** Outcome of admitting one request: the Peer it speaks for, or the status refusing it. */

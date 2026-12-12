@@ -1,7 +1,8 @@
 /** Host registry and HTTP adapter for generic Connection RPC channels. */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import type { CloudflareAccess } from './cloudflare-access.ts'
+import type { WebAuthRequest, WebAuthPolicy, WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { PeerScope, Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type { ConnectionInteractions } from './connect-protocol.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -70,10 +71,12 @@ export class HostConnectionService extends Service implements HostConnectionHand
    * Provide the Host half over the active HTTP server.
    * @param ctx - owning Connection plugin context.
    * @param trustedHosts - deployment authorities accepted by the Host/Origin fence.
+   * @param access - optional verifier for remote network credentials.
    */
   constructor(
     ctx: Context,
     private readonly trustedHosts: readonly string[],
+    private readonly access?: CloudflareAccess,
   ) {
     super(ctx, 'connection')
     this.owner = ctx
@@ -84,15 +87,75 @@ export class HostConnectionService extends Service implements HostConnectionHand
       await this.browserPeer.dispose()
     }, 'client-connection: Peer scopes')
     this.allowsRemoteAuthorities = trustedHosts.some(isRemoteAuthority)
+    const verified = new WeakMap<WebAuthRequest['headers'], number>()
+    if (access !== undefined) ctx.inject(['webServer'], (web) => {
+      web.effect(() => web.webServer.registerIngress(async (request, policy) => {
+        if (!this.requiresAccess(request, policy) || !this.trustedSource(request)) return
+        const expiry = await access.verify({ headers: request.headers })
+        if (expiry !== undefined) verified.set(request.headers, expiry)
+      }), 'client-connection: remote ingress')
+      // Token handles launch links before route matching. Never exchange them for cookies behind Access.
+      web.on('webserver/request', async (req, res, next) => {
+        const url = new URL(req.url ?? '/', 'http://dsh.invalid')
+        if (url.pathname !== '/' || !url.searchParams.has('token') || !this.remote(req.headers)) return next()
+        const trusted = this.trustedSource({ headers: req.headers, method: req.method, url, transport: 'http' })
+        if (!trusted || req.method !== 'GET' || await access.verify(req) === undefined || this.disposed) {
+          res.writeHead(trusted ? 401 : 403, { 'cache-control': 'no-store' })
+        } else {
+          res.writeHead(303, { 'cache-control': 'no-store', 'location': './', 'referrer-policy': 'no-referrer' })
+        }
+        res.end()
+      }, { prepend: true })
+      web.on('webserver/upgrade', async (req, socket, _head, _peer, next) => {
+        const expiry = verified.get(req.headers)
+        if (expiry === undefined) return next()
+        const dispose = web.effect(() => {
+          let timer: ReturnType<typeof setTimeout>
+          const expire = (): void => {
+            const remaining = expiry - Date.now()
+            if (remaining <= 0) { socket.destroy(); return }
+            timer = setTimeout(expire, Math.min(remaining, 2_147_483_647))
+            timer.unref()
+          }
+          expire()
+          return () => { clearTimeout(timer); socket.destroy() }
+        }, 'client-connection: Access socket lifetime')
+        socket.once('close', () => { void dispose() })
+        if (!socket.destroyed) await next()
+      }, { prepend: true })
+    })
     ctx.on('webserver/authorize', (request, policy) => {
       const facts = { ...request, url: request.url.href }
-      if (!this.isTrustedRequest(facts)) return { kind: 'deny', status: 403 }
-      if (policy === 'anonymous') return { kind: 'allow' }
-      const admission = this.authentication.authenticate(facts)
+      if (!this.trustedSource(request)) return { kind: 'deny', status: 403 }
+      const required = this.requiresAccess(request, policy)
+      if (required && (verified.get(request.headers) ?? 0) <= Date.now()) return { kind: 'deny', status: 401 }
+      if (policy === 'anonymous' && (!required || request.url.pathname !== '/')) return { kind: 'allow' }
+      const admission = this.authentication.authenticate(facts, required ? this.browserPeer : undefined)
       return 'rejection' in admission
         ? { kind: 'deny', status: admission.rejection }
         : { kind: 'allow', peer: admission.peer }
     })
+  }
+
+  private remote(headers: WebAuthRequest['headers']): boolean {
+    const host = headers instanceof Headers ? headers.get('host') : headers.host
+    return this.access !== undefined && typeof host === 'string' && isRemoteAuthority(host)
+  }
+
+  private requiresAccess(request: WebAuthRequest, policy: WebAuthPolicy): boolean {
+    return this.remote(request.headers) && (policy === 'required' || request.transport === 'upgrade'
+      || request.url.pathname === '/' || request.url.pathname === '/connect')
+  }
+
+  private trustedSource(request: WebAuthRequest): boolean {
+    const { headers } = request
+    if (this.isTrustedRequest({ headers })) return true
+    if (!this.remote(headers) || request.transport !== 'http' || request.method !== 'GET'
+      || (!request.indexDocument && request.url.pathname !== '/')) return false
+    const read = (name: string) => headers instanceof Headers ? headers.get(name) : headers[name]
+    const host = read('host')
+    return typeof host === 'string' && read('sec-fetch-mode') === 'navigate' && read('sec-fetch-dest') === 'document'
+      && this.isTrustedRequest({ headers: { host } })
   }
 
   /** Generic channel registry scoped to the Context reading this service. */
@@ -116,7 +179,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
   /** Apply the carrier source policy and accept the first successful provider. */
   admit(request: ConnectionTrustRequest): PeerAdmission {
     if (!this.isTrustedRequest(request)) return { rejection: 403 }
-    if (this.disposed) return { rejection: 401 }
+    if (this.disposed || this.remote(request.headers)) return { rejection: 401 }
     return this.authentication.authenticate(request)
   }
 

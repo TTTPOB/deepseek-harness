@@ -10,7 +10,7 @@
  * index render (structured injection rows, then raw taps). Non-index assets
  * stay public; every file other than the index carries a weak ETag with
  * `cache-control: no-cache` and answers a matching `If-None-Match` with 304,
- * while the index carries no cache headers. The dist location is workspace
+ * while the index carries `cache-control: no-store`. The dist location is workspace
  * knowledge of the composing application, so `distIndex` is typically
  * supplied through a `!!js` expression, never hardcoded by a deployment.
  * @module @deepseek-ai/dsh-host-frontend-static
@@ -104,7 +104,7 @@ async function serveStatic(
       const html = await readFile(distIndex, 'utf8')
       request.signal.throwIfAborted()
       body = renderIndex(html)
-      headers = { 'content-type': HTML_MIME }
+      headers = { 'content-type': HTML_MIME, 'cache-control': 'no-store' }
     } else {
       body = await readFile(target)
       // Weak: gzip changes the transferred bytes.
@@ -133,7 +133,8 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.webServer.registerFallback({
     auth: (request) => {
       const target = resolve(normalize(join(distRoot, decodeURIComponent(request.url.pathname))))
-      return target === distRoot || target === distIndex ? 'required' : 'anonymous'
+      request.indexDocument = target === distRoot || target === distIndex
+      return request.indexDocument ? 'required' : 'anonymous'
     },
     resource: (request, peer) => {
       request.signal.throwIfAborted()

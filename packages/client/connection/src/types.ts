@@ -13,6 +13,8 @@ export interface ConnectionConfig {
    * an entry here. A non-canonical or non-bare authority fails plugin load.
    */
   trustedHosts?: string[]
+  /** Require a signed Cloudflare Access assertion for protected remote requests. */
+  cloudflareAccess?: { issuer: string; audience: string }
   /** Maximum buffered JSON body for every `/api` request. Default: 300 MiB. */
   maxRequestBodyBytes?: number
 }

@@ -38,7 +38,9 @@ kind: "package-reference"
 <a id="browser-authentication-and-request-trust"></a>
 ## 浏览器认证与请求信任
 
-每个 Host RPC 方法与 WebSocket 流都要求认证 Peer。独立的 [`dsh-host-authentication-token`](../../host/authentication-token/README.zh.md) 插件拥有默认 Token 验证、Cookie 交换与签名入口 URL 贡献；启动发布归 WebApp。Connection 通过同步 `webserver/authorize` 集中提供来源与凭据决策；WebServer 执行匹配路由的 `auth` 并直接传入选定 Peer。`frontend-static` 声明 index 认证访问及资源匿名访问。匿名路由免凭据验证，但仍经过活动 Connection 的来源检查。
+每个 Host RPC 方法与 WebSocket 流都要求认证 Peer。独立的 [`dsh-host-authentication-token`](../../host/authentication-token/README.zh.md) 插件拥有默认 Token 验证、Cookie 交换与签名入口 URL 贡献；启动发布归 WebApp。Connection 通过同步 `webserver/authorize` 集中提供来源与凭据决策；WebServer 执行匹配路由的 `auth` 并直接传入选定 Peer。`frontend-static` 声明 index 认证访问及资源匿名访问。匿名资源免凭据验证，但仍经过活动 Connection 的来源检查。
+
+在 Cloudflare Access 后部署私有实例时，将 `cloudflareAccess.issuer` 设为不带末尾斜杠的 HTTPS 团队源地址，将 `cloudflareAccess.audience` 设为应用标签。限制源站直连并保留公网 `Host`。非回环地址访问受保护路由、`/`、`/connect` 或发起升级都要求有效的 RS256 `Cf-Access-Jwt-Assertion`。若现有提供者未识别出 Peer，断言可直接授予所有者权限，无需 DSH Cookie。已释放的 API 凭据不能变为浏览器身份。断言过期时关闭升级连接。只有通过验证且前往根路径或配置首页的 GET 文档导航可携带跨站标记。根路径令牌链接重定向到 `./`，不签发 Cookie。回环登录方式不变。
 
 Host Connection 插件将同包的 `ConnectionAuthentication` 挂载为独立嵌套服务 `connection.authentication`。插件注入 `connection.authentication`，通过 `ctx.connection.authentication.register(provider)` 注册 `AuthenticationProvider` 对象。验证器同步返回已有且存活的 `PeerScope` 或 `undefined`。`connection.authentication.authenticate(request)` 返回 `PeerAdmission`，按注册顺序采用首个成功结果；此方法只验证凭据，不处理 HTTP 响应或来源策略。异常仍允许后续 Provider 成功；全部失败时，有异常返回503，普通拒绝返回401。注册归调用插件，Peer 归创建者。请求不含页面/API purpose；Token v2 Cookie 可认证两者，principal 与 RemoteAccess 决定操作权限。
 

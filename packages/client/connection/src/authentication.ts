@@ -36,15 +36,19 @@ export class ConnectionAuthentication extends Service {
   /**
    * Verify credentials without applying an HTTP response or source policy.
    * @param request - current carrier headers and cancellation facts.
+   * @param ingress - verified browser identity when no provider claims this request.
    * @returns the first live Peer, 401 if no provider accepts, or 503 when verification failed without success.
    */
-  authenticate(request: ConnectionTrustRequest): PeerAdmission {
+  authenticate(request: ConnectionTrustRequest, ingress?: PeerScope): PeerAdmission {
     if (this.disposed || this.owner.fiber.uid === null || request.signal?.aborted || request.socket?.destroyed) return { rejection: 401 }
     let failed = false
     for (const entry of [...this.providers]) {
       if (!this.providers.has(entry)) continue
       let peer: PeerScope | undefined
-      try { peer = entry.provider.authenticate(request) } catch (error) {
+      try {
+        peer = entry.provider.authenticate(request)
+        if (ingress !== undefined && peer === undefined && entry.provider.ownsCredential?.(request)) return { rejection: 401 }
+      } catch (error) {
         this.owner.logger.warn('Connection authentication provider failed', error)
         failed = true
       }
@@ -52,6 +56,7 @@ export class ConnectionAuthentication extends Service {
       if (this.disposed || this.owner.fiber.uid === null || request.signal?.aborted || request.socket?.destroyed) return { rejection: 401 }
       if (this.providers.has(entry) && peer !== undefined && !peer.signal.aborted) return { peer }
     }
+    if (!failed && ingress !== undefined && !ingress.signal.aborted) return { peer: ingress }
     return { rejection: failed ? 503 : 401 }
   }
 }

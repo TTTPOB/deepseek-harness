@@ -75,6 +75,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     })
   })
   ctx.connection.authentication.register({
+    ownsCredential(request) {
+      return auth.authenticateApi(request, ctx.get('webServer')?.protocol === 'https:') !== undefined
+    },
     authenticate(request) {
       const secure = ctx.get('webServer')?.protocol === 'https:'
       const browser = auth.authenticateBrowser(request, secure)

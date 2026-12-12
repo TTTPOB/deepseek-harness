@@ -68,7 +68,7 @@ Token 使用原签名密钥验证已有的浏览器 v1 Cookie 并为其续期，
 
 插件通过 `ctx.connection.authentication` 注册验证器。Token 用同一个登录指纹查找浏览器 Peer 及其连接、存储设备归属并检查凭据是否已撤销。Token 用该指纹派生这次登录的临时设备 ID。对于缺少 nonce 的有效 v1 Cookie，Token 从已验证的签名派生 nonce，并在续期时将其写入新 Cookie。经过验证的 v2 API 凭据通过插件的 API Peer 表解析。WebServer 请求监听器负责根路径 Token 交换，匿名精确路由负责 `/connect`。
 
-WebSocket 升级时，Token 再次验证浏览器 Cookie 是否仍对应已接纳的 Peer。撤销该登录时，Token 会取消尚未完成的握手，并等待这个 Peer 的已升级套接字全部关闭。对于 API Peer，Token 通过 `apiPeers.get(peer.id) === peer` 识别自己在 `/api/remote.mux` 上的连接。套接字关闭、出错或连接升级失败时，Token 在异步释放前撤销 API 凭据。释放 API Peer 也会关闭它的套接字。Web 接入卸载时会撤销自己的 API 凭据，并等待套接字和 Peer 清理完毕。同步 `webserver/entry-url` 监听器提供带签名的 URL。
+WebSocket 升级时，Token 再次验证浏览器 Cookie 是否仍对应已接纳的 Peer。撤销该登录时，Token 会取消尚未完成的握手，并等待这个 Peer 的已升级套接字全部关闭。对于 API Peer，Token 通过 `apiPeers.get(peer.id) === peer` 识别自己在 `/api/remote.mux` 上的连接。套接字关闭、出错或连接升级失败时，Token 在异步释放前撤销 API 凭据。释放 API Peer 也会关闭它的套接字。Token 在释放后仍可识别已签名的 API 凭据，避免它回退到入口提供的浏览器身份。Web 接入卸载时会撤销自己的 API 凭据，并等待套接字和 Peer 清理完毕。同步 `webserver/entry-url` 监听器提供带签名的 URL。
 
 原启动 Token 寿命与 Cookie 算法保留在内部 [BrowserAuth 实现](src/browser-auth.ts)。[插件入口](src/index.ts)负责 Connection、ConnectionAuthentication 与 WebServer 接线，[内部类型](src/types.ts)描述签发器使用的 HTTP 操作。
 

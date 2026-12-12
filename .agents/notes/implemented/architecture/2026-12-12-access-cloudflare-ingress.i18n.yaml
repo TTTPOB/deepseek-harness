@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-access-cloudflare-ingress.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-12-access-cloudflare-ingress.md
+/agent-note-cloudflare-access-as-a-required-network-credential:
+  en: 532bceda8bda0855
+  zh: f9e0e492ba377a8e
+/agent-note-cloudflare-access-as-a-required-network-credential/problem:
+  en: d9e43aa795d3e8fc
+  zh: 8d64d7adf1df4f59
+/agent-note-cloudflare-access-as-a-required-network-credential/decision:
+  en: c9f0d5e6b9d818ec
+  zh: df1f6a826478aecc
+/agent-note-cloudflare-access-as-a-required-network-credential/alternatives-considered:
+  en: d89ec7d7cca0458f
+  zh: f1045c177eaa78f6
+/agent-note-cloudflare-access-as-a-required-network-credential/consequences:
+  en: aac80eacf289b80f
+  zh: d6a499c69cc97910

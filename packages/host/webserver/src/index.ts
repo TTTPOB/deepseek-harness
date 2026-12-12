@@ -100,6 +100,8 @@ export interface WebAuthRequest {
   method?: string | undefined
   url: URL
   transport: 'http' | 'upgrade'
+  /** The resource selector identified the application document. */
+  indexDocument?: boolean
   signal?: AbortSignal | undefined
   socket?: { readonly destroyed: boolean } | undefined
 }
@@ -462,6 +464,7 @@ export class WebServer extends Service {
    * for the plain listener, whose connections closeAllConnections() reaches.
    */
   private readonly tlsConnections = new Set<Duplex>()
+  private ingress?: (request: WebAuthRequest, policy: WebAuthPolicy) => Promise<void>
   private readonly indexTaps: ((html: string) => string)[] = []
   private fallback: WebFallback | undefined
   private server!: Server
@@ -604,6 +607,17 @@ export class WebServer extends Service {
     }
   }
 
+  /**
+   * Prepare network credentials before synchronous authorization, excluding denied routes and internal reads.
+   * @param prepare - verifier retaining its result for this request only.
+   * @returns disposer removing the network verifier.
+   */
+  registerIngress(prepare: (request: WebAuthRequest, policy: WebAuthPolicy) => Promise<void>): () => void {
+    if (this.ingress !== undefined) throw new Error('webserver: ingress already registered')
+    this.ingress = prepare
+    return () => { delete this.ingress }
+  }
+
   /** Listen; resolves once the socket is bound (rejection = FAILED fiber). */
   async [Service.init](): Promise<void> {
     const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -632,7 +646,7 @@ export class WebServer extends Service {
           headers: req.headers, method: req.method, url: target, transport: 'http',
           signal: abort.signal, socket: req.socket,
         }
-        const admission = this.authorize(request, responder.auth)
+        const admission = await this.authorize(request, responder.auth)
         if (abort.signal.aborted || request.socket?.destroyed) return
         if (admission.kind === 'deny') {
           res.writeHead(admission.status, { 'Cache-Control': 'no-store' })
@@ -715,8 +729,8 @@ export class WebServer extends Service {
         this.upgradedSockets.add(socket)
         const abort = new AbortController()
         socket.once('close', () => { abort.abort() })
-        try {
-          const admission = this.authorize({
+        const dispatch = async (): Promise<void> => {
+          const admission = await this.authorize({
             headers: req.headers, method: req.method, url: target, transport: 'upgrade',
             signal: abort.signal, socket,
           }, route.auth)
@@ -727,19 +741,14 @@ export class WebServer extends Service {
             socket.end(`HTTP/1.1 ${String(admission.status)} ${reason}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
             return
           }
-          const dispatch = async (): Promise<void> => {
-            await this.ctx.waterfall(this, 'webserver/upgrade', req, socket, head, admission.peer, async () => {
-              if (!socket.destroyed) await route.handler(req, socket, head, admission.peer)
-            })
-          }
-          void dispatch().catch((error: unknown) => {
-            this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-            socket.destroy()
+          await this.ctx.waterfall(this, 'webserver/upgrade', req, socket, head, admission.peer, async () => {
+            if (!socket.destroyed) await route.handler(req, socket, head, admission.peer)
           })
-        } catch (error) {
+        }
+        void dispatch().catch((error: unknown) => {
           this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
           socket.destroy()
-        }
+        })
       })
 
       await new Promise<void>((resolve, reject) => {
@@ -781,9 +790,14 @@ export class WebServer extends Service {
     return typeof auth === 'function' ? auth(request) : auth ?? 'required'
   }
 
-  private authorize(request: WebAuthRequest, auth: WebAuthenticationRule | undefined): WebAdmission {
+  private async authorize(request: WebAuthRequest, auth: WebAuthenticationRule | undefined): Promise<WebAdmission> {
     const policy = this.authPolicy(auth, request)
     if (policy === 'deny') return { kind: 'deny', status: 403 }
+    const prepare = this.ingress
+    if (prepare !== undefined) {
+      await prepare(request, policy)
+      if (prepare !== this.ingress) return { kind: 'deny', status: 503 }
+    }
     const admission: WebAdmission = this.ctx.bail(this, 'webserver/authorize', request, policy)
       ?? (policy === 'anonymous' ? { kind: 'allow' } : { kind: 'deny', status: 503 })
     if (admission.kind === 'allow') {
