@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-query-cold-capture.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-12-query-cold-capture.md
+/agent-note-cold-session-capture-without-resuming-a-writer:
+  en: 8c9cb361553cd619
+  zh: 777123bae169006f
+/agent-note-cold-session-capture-without-resuming-a-writer/problem:
+  en: 3326ab9a41b78f68
+  zh: 1bd56367d369cf57
+/agent-note-cold-session-capture-without-resuming-a-writer/decision:
+  en: ab097af80129eb63
+  zh: a8b8c2131df8ad08
+/agent-note-cold-session-capture-without-resuming-a-writer/alternatives-considered:
+  en: c29c7f870d08c8b3
+  zh: 1fc7c3052a5a744e
+/agent-note-cold-session-capture-without-resuming-a-writer/consequences:
+  en: d4e7034a153bf3c5
+  zh: 8e54ba2e1c6fee64

@@ -15,17 +15,26 @@
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-session-query/use-this-package:
-  en: dfc90afac9ef47be
-  zh: 0a5aa60a34f24e61
+  en: 07fbff57900fc1b1
+  zh: bf9a06fff6f4143a
 /deepseek-ai-dsh-session-query/use-this-package/what-you-can-do:
-  en: f0baf912893e2edd
-  zh: b71f2d1df02a8d2a
+  en: 71c577ee8d9dd2e8
+  zh: 1c4b16966dfd2490
+/deepseek-ai-dsh-session-query/use-this-package/paging-and-freshness:
+  en: 346f4a66c5a37d90
+  zh: 767e6d912c5ccbcf
+/deepseek-ai-dsh-session-query/use-this-package/synchronous-sampling:
+  en: 558a61f39a484b35
+  zh: c726fd216563b1d3
 /deepseek-ai-dsh-session-query/use-this-package/filters:
-  en: 1b95403461947ca1
-  zh: cffa21b03df9f0ad
+  en: 894397ac1af1adbc
+  zh: 4c40a2ebd735f2f2
+/deepseek-ai-dsh-session-query/use-this-package/full-text-search:
+  en: f4d847d62c5a439d
+  zh: dc889500d0b56660
 /deepseek-ai-dsh-session-query/use-this-package/configuration:
-  en: d27b843f1d8701ba
-  zh: 71f4d03793656cb8
+  en: f6051ce715591568
+  zh: 761bb2c45bbba8df
 /deepseek-ai-dsh-session-query/use-this-package/failures-and-recovery:
   en: fe410eb1234c1c45
   zh: d2a1be75eb841be0
@@ -33,14 +42,14 @@
   en: 6a18034f1ccc247a
   zh: aecd49a7b846f913
 /deepseek-ai-dsh-session-query/understand-the-implementation/design-philosophy:
-  en: affc9ee353e6cbbd
-  zh: f96c7409f2af99d7
+  en: e8dba9d13c942e79
+  zh: 89d90c98e276c3ed
 /deepseek-ai-dsh-session-query/understand-the-implementation/source-map:
-  en: c3e235ca11691994
-  zh: 3d580260514309ce
+  en: 3d46caba2409858b
+  zh: 19678c05411e6d81
 /deepseek-ai-dsh-session-query/understand-the-implementation/corpus-resolution:
-  en: 3254f25af5734621
-  zh: 3f8e8e0bbb83095e
+  en: 7b3fb90925f17c98
+  zh: b3a1d9394f395da2
 /deepseek-ai-dsh-session-query/understand-the-implementation/session-list-metadata:
   en: a46a831dce49d0ba
   zh: 840d4982f059b41b
@@ -48,20 +57,23 @@
   en: 85b15c721220e54b
   zh: 7628c324a5c8edc7
 /deepseek-ai-dsh-session-query/understand-the-implementation/reads-and-traces:
-  en: bd303504236f6367
-  zh: 0c6d3c13f71afddb
+  en: e02b9d30e6941cfb
+  zh: 3eaef1d89248b56c
+/deepseek-ai-dsh-session-query/understand-the-implementation/reads-and-traces~2:
+  en: 0d6e11c9f7634a26
+  zh: 5fdbcabfb2d18886
 /deepseek-ai-dsh-session-query/further-exploration:
-  en: f88ce622ab36eb5b
-  zh: 413c57eed9e81422
+  en: cb92e896f009c4b1
+  zh: 3c521f99fa40126d
 /deepseek-ai-dsh-session-query/model-experience:
-  en: dff12da8d1e64e66
-  zh: e054b0d54e29f899
+  en: e93572de8040e7af
+  zh: 307b184f2876c7ae
 /deepseek-ai-dsh-session-query/model-experience/kv-cache-effect:
   en: ca75c51c89c2c9b0
   zh: f57cc48a1b5cbfa9
 /deepseek-ai-dsh-session-query/known-limitations-and-deferred-work:
-  en: e70a64614189c09c
-  zh: 88d2a6634385c501
+  en: 6a64b8a53b51d819
+  zh: fb5be139326a508f
 /deepseek-ai-dsh-session-query/known-limitations-and-deferred-work/dev-note:
   en: d2f0d68fe29fb750
   zh: 323d21ee73a9e3f6

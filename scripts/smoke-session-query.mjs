@@ -12,8 +12,8 @@ import { plan, officialVersion, packageManager } from './daily-driver-plan.mjs'
 import { stageArtifactOverrides } from './daily-driver-artifacts.mjs'
 const packages = plan('session-query').packages.map(pkg => [pkg.name, pkg.version])
 const tarballs = process.argv.slice(2).map(path => resolve(path))
-assert.equal(tarballs.length, 4,
-  'Usage: node scripts/smoke-session-query.mjs <session-query.tgz> <persistence-jsonl.tgz> <session-query-sqlite.tgz> <session.tgz>')
+assert.equal(tarballs.length, packages.length,
+  'Usage: node scripts/smoke-session-query.mjs <session-query.tgz> <persistence-jsonl.tgz> <session-query-sqlite.tgz> <session-store.tgz> <session-persistence.tgz>')
 async function searchSessions(query, request) {
   const deadline = performance.now() + 30_000
   for (;;) {
@@ -64,11 +64,10 @@ try {
     [persistenceAnchor, '@deepseek-ai/dsh-session-persistence'],
     [queryAnchor, '@deepseek-ai/dsh-session-query'],
   ]) assert.equal(JSON.parse(await readFile(anchor.resolve(`${name}/package.json`), 'utf8')).version,
-    name === '@deepseek-ai/dsh-session-query' ? packages[0][1]
-      : name === '@deepseek-ai/dsh-session' ? packages[3][1] : officialVersion)
+    new Map(packages).get(name) ?? officialVersion)
   assert.equal(await realpath(definitionAnchor.resolve('@deepseek-ai/dsh-session')),
     await realpath(queryAnchor.resolve('@deepseek-ai/dsh-session')))
-  for (const [index, peers] of [[0, [3]], [2, [0, 3]]]) {
+  for (const [index, peers] of [[2, [0]], [1, [4]]]) {
     const metadata = JSON.parse(await readFile(anchors[index].resolve(`${packages[index][0]}/package.json`), 'utf8'))
     for (const peer of peers) assert.equal(metadata.peerDependencies[packages[peer][0]], packages[peer][1])
   }
@@ -135,7 +134,9 @@ try {
   const projectionModule = await load(base, '@deepseek-ai/dsh-session-projection')
   const { createUserMessage } = await load(base, '@deepseek-ai/dsh-llm')
   const [queryDefinition, persistenceFork, queryFork, sessionFork] = loaded
-  assert.equal(sessionFork, sessionModule)
+  const { ArraySessionData } = await load(queryAnchor, '@deepseek-ai/dsh-session-data')
+  const { default: PersistedData } = await load(base, '@deepseek-ai/dsh-session-data-persisted')
+  assert.equal(sessionFork, await load(base, '@deepseek-ai/dsh-session-store'))
   assert.equal(queryDefinition.default, queryModule.default)
   assert.equal(typeof persistenceFork.apply, 'function')
   assert(queryFork.default.prototype instanceof queryModule.default)
@@ -144,18 +145,25 @@ try {
   assert.throws(() => new queryFork.default.Config({ path: ':memory:', maxIndexedSessionBytes: 0 }))
   const ctx = new Context()
   try {
-    await ctx.plugin(sessionModule.default)
+    await ctx.plugin(sessionFork.default)
     await ctx.plugin(projectionModule.default)
     await ctx.plugin(persistenceFork, { root: join(runtime, 'sessions'), compression: 'none' })
     assert(ctx.sessionPersistence instanceof persistenceModule.default)
+    await ctx.plugin(PersistedData)
+    const header = (id, createdAt) => ({ id, createdAt, version: sessionModule.SESSION_FORMAT_VERSION, isSeeded: false })
+    const memory = (id, createdAt) => ctx.sessions.prepare(new ArraySessionData(
+      sessionModule.checkSessionLog(id, header(id, createdAt), [], 0, 'snapshot'), ctx.sessionData,
+    ), { mode: 'create' })
     await ctx.plugin(queryFork.default, { path: join(runtime, 'search.db') })
     const counters = { list: 0, stat: 0, open: 0 }
     for (const name of Object.keys(counters)) {
       const original = ctx.sessionPersistence[name].bind(ctx.sessionPersistence)
       ctx.sessionPersistence[name] = (...args) => { counters[name] += 1; return original(...args) }
     }
-    const session = ctx.sessions.prepare(sessionModule.SessionId('artifact-smoke'), { meta: { createdAt: 10 } })
-    const writer = await ctx.sessionPersistence.create(session.header)
+    const writer = await ctx.sessionData.create(header(sessionModule.SessionId('artifact-smoke'), 10))
+    const session = ctx.sessions.prepare(writer, { mode: 'create' })
+    // Flush the prepared prefix only. Once announced, the backend routes live events to the handle.
+    await writer.flush()
     const detach = ctx.sessions.enter(session)
     ctx.sessions.announce(session)
     const append = text => session.append('user/message', createUserMessage({
@@ -166,7 +174,7 @@ try {
     const before = { ...counters }
     assert.equal((await searchSessions(ctx.sessionQuery, { query: 'initial needle' })).items.length, 1)
     assert.deepEqual(counters, before, 'Unchanged search observes no stored source')
-    const prototype = sessionModule.SurfaceFoldAccumulator.prototype
+    const prototype = sessionFork.SurfaceFoldAccumulator.prototype
     const originalAppend = prototype.append
     let folds = 0
     prototype.append = function (...args) { folds += 1; return originalAppend.apply(this, args) }
@@ -194,6 +202,14 @@ try {
     assert.equal(page.items[0].live, false)
     assert.equal(page.items[0].persisted, true)
     await writer.close()
+    const persisted = await ctx.sessionPersistence.open(session.id, 'read')
+    try {
+      const { events } = await persisted.read()
+      assert.deepEqual(events.map(event => event.data.content[0].text), ['initial needle', 'final tail needle'],
+        'The backend stores each live event once, including the closing tail')
+    } finally {
+      await persisted.close()
+    }
     const listBefore = counters.list
     const exact = await ctx.sessionQuery.filterSessions([{ kind: 'id', values: [session.id] }])
     assert.equal(exact.length, 1)
@@ -209,8 +225,9 @@ try {
       const ids = ['artifact-short', 'artifact-long'].map(id => sessionModule.SessionId(id))
       const texts = ['alpha alpha alpha', 'alpha alpha gap alpha alpha']
       for (let index = 0; index < ids.length; index += 1) {
-        const stored = ctx.sessions.prepare(ids[index], { meta: { createdAt: 20 + index } })
-        const storedWriter = await ctx.sessionPersistence.create(stored.header)
+        const storedWriter = await ctx.sessionData.create(header(ids[index], 20 + index))
+        const stored = ctx.sessions.prepare(storedWriter, { mode: 'create' })
+        await storedWriter.flush()
         const leave = ctx.sessions.enter(stored)
         ctx.sessions.announce(stored)
         appendTo(stored, texts[index])
@@ -221,11 +238,11 @@ try {
       const history = await searchSessions(ctx.sessionQuery, request)
       assert.deepEqual(history.items.map(item => item.header.id), ids,
         'BM25 ranks the shorter document first when actual phrase TF is equal')
-      const live = ctx.sessions.prepare(ids[0], { meta: { createdAt: 20 } })
+      const live = memory(ids[0], 20)
       const leaveLive = ctx.sessions.enter(live)
       ctx.sessions.announce(live)
       appendTo(live, texts[0])
-      const unrelated = ctx.sessions.prepare(sessionModule.SessionId('artifact-unrelated'), { meta: { createdAt: 30 } })
+      const unrelated = memory(sessionModule.SessionId('artifact-unrelated'), 30)
       const leaveUnrelated = ctx.sessions.enter(unrelated)
       ctx.sessions.announce(unrelated)
       appendTo(unrelated, 'unrelated '.repeat(1000))
@@ -238,7 +255,7 @@ try {
         leaveLive()
         leaveUnrelated()
       }
-      const updated = ctx.sessions.prepare(ids[0], { meta: { createdAt: 20 } })
+      const updated = memory(ids[0], 20)
       const leaveUpdated = ctx.sessions.enter(updated)
       ctx.sessions.announce(updated)
       appendTo(updated, 'fresh live marker')

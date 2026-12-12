@@ -15,7 +15,7 @@ import {
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
 import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
@@ -206,6 +206,13 @@ interface ListedHeader {
   readonly metadata: GenerationHeader | undefined
 }
 
+/** One header-indexed Session directory carried by the shared directory catalog. */
+interface CatalogEntry {
+  readonly id: SessionId
+  readonly header: SessionHeader
+  readonly dir: string
+}
+
 /** One backend-owned historical preparation shared by its current callers. */
 interface MigrationPreparation {
   readonly sourcePath: string
@@ -225,20 +232,6 @@ function fileRevision(identity: JsonlPhysicalIdentity): PersistenceRevision {
     identity.mtimeNs,
     identity.ctimeNs,
   ].join(':'))
-}
-
-/**
- * Fingerprint a generation corpus independently of listing order.
- * @param revisions - each generation path with its file revision or `missing`.
- * @returns the hex digest.
- */
-function corpusDigest(revisions: ReadonlyArray<readonly [string, string]>): string {
-  const hash = createHash('sha256')
-  const byPath = new Map(revisions)
-  for (const path of [...byPath.keys()].sort()) {
-    hash.update(JSON.stringify([path, byPath.get(path)]))
-  }
-  return hash.digest('hex')
 }
 
 /** Whether a filesystem error means absence; every non-ENOENT failure must surface. */
@@ -345,6 +338,12 @@ function waitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<
  * flush, and never existed if the process crashes before that.
  */
 export class JsonlSessionPersistence extends SessionPersistence {
+  /** Serializable settings for an independent read-only query worker, with the original absolute root. */
+  get jsonlReaderConfig(): Config {
+    return { root: this.root, compression: this.compression,
+      ...this.config.listConcurrency === undefined ? {} : { listConcurrency: this.config.listConcurrency } }
+  }
+
   private root: string
   private compression: JsonlCompression
   /**
@@ -378,6 +377,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private listedHeaders = new Map<string, ListedHeader>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
+  /**
+   * Shared directory catalog: one entry per discoverable Session directory,
+   * keyed by that directory. Historical related-source lookups reuse it across
+   * sessions instead of re-listing the corpus per old log.
+   */
+  private readonly artifactCatalog = new Map<string, CatalogEntry>()
+  private readonly catalogProjects = new Map<string, { revision: PersistenceRevision; dirs: string[]; legacy: string[] }>()
 
   /**
    * @param ctx - context used for scoped diagnostics and filesystem reads.
@@ -606,23 +612,66 @@ export class JsonlSessionPersistence extends SessionPersistence {
     if (pending !== undefined) {
       return { header: pending.header, revision: pending.revision }
     }
-    const selected = await this.findLog(id, options?.signal)
+    return this.statGeneration(id, await this.findLog(id, options?.signal), options?.signal)
+  }
+
+  override readonly prepareStats = async (
+    ids: readonly SessionId[],
+    { signal }: SessionPersistenceStatOptions = {},
+  ): Promise<(id: SessionId) => Promise<SessionPersistenceSnapshot | undefined>> => {
+    signal?.throwIfAborted()
+    await this.ensureRootEncoding()
+    const projects = await this.listLimit(() => this.listProjectDirs(signal))
+    const layouts = settledValues(await settleLimited(this.listLimit, projects, project => this.projectLayout(project, signal)))
+    const paths = new Map(ids.map(id => [encodeSegment(id), { dirs: [] as string[], legacy: [] as string[] }]))
+    for (const { dirs, legacy } of layouts) {
+      for (const dir of dirs) paths.get(basename(dir))?.dirs.push(dir)
+      for (const path of legacy) {
+        const name = basename(path)
+        const suffix = name.endsWith(logSuffix('zstd')) ? logSuffix('zstd') : logSuffix('none')
+        paths.get(name.slice(0, -suffix.length))?.legacy.push(path)
+      }
+    }
+    return async (id) => {
+      signal?.throwIfAborted()
+      const pending = this.tracker.pendingOf(id)
+      if (pending !== undefined) return { header: pending.header, revision: pending.revision }
+      const located = paths.get(encodeSegment(id))
+      if (located === undefined) return undefined
+      const legacy = located.legacy[0]
+      if (legacy !== undefined) throw this.legacyLayout(legacy)
+      let selected: ResolvedJsonlGeneration | undefined
+      for (const dir of located.dirs) {
+        const generation = await this.resolveGenerationInDirectory(dir, signal)
+        if (generation === undefined) continue
+        if (selected !== undefined) throw this.duplicateSession(id)
+        selected = generation
+      }
+      return this.statGeneration(id, selected, signal)
+    }
+  }
+
+  private async statGeneration(
+    id: SessionId,
+    selected: ResolvedJsonlGeneration | undefined,
+    signal?: AbortSignal,
+  ): Promise<SessionPersistenceSnapshot | undefined> {
     if (selected === undefined) return undefined
-    const metadata = await this.readGenerationHeader(selected, id, options?.signal)
+    const metadata = await this.readGenerationHeader(selected, id, signal)
     if (metadata === undefined) return undefined
     try {
       const identity = await stat(selected.sourcePath, { bigint: true })
-      options?.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       return {
         ...metadata,
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
-          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
+          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalChildrenRevision(id, signal)}`)
           : fileRevision(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: selected.sourcePath },
       }
     } catch (error: unknown) {
-      options?.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       if (isENOENT(error)) return undefined
       throw error
     }
@@ -631,6 +680,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /**
    * List every stored session visible to this process: materialized artifacts
    * plus this process's created-but-unmaterialized sessions.
+   * Related-child membership is captured once for this listing; child-generation
+   * revisions are read from their directories for each historical parent.
    * @param options - optional cancellation.
    * @returns one snapshot per session, in no promised order.
    */
@@ -642,9 +693,15 @@ export class JsonlSessionPersistence extends SessionPersistence {
     // append lands mid-scan is then still in this snapshot (its artifact may
     // predate the scan), so create-to-list visibility never has a hole.
     const pending = [...this.tracker.pendingEntries()]
-    const { artifacts, revisions } = await this.listArtifacts(signal)
-    const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
-      ? corpusDigest(revisions) : undefined
+    const artifacts = await this.listArtifacts(signal)
+    const childrenByParent = new Map<SessionId, CatalogEntry[]>()
+    for (const entry of this.artifactCatalog.values()) {
+      if (entry.header.origin !== 'subagent' || entry.header.parentSession === undefined) continue
+      const parentId = entry.header.parentSession
+      const children = childrenByParent.get(parentId) ?? []
+      children.push(entry)
+      childrenByParent.set(parentId, children)
+    }
     for (const artifact of artifacts) {
       const { identity } = artifact
       listed.add(artifact.header.id)
@@ -653,7 +710,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         header: { ...artifact.header },
         formatStatus: artifact.formatStatus,
         revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
-          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${corpusRevision}`)
+          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalChildrenRevision(artifact.header.id, signal, childrenByParent.get(artifact.header.id) ?? [])}`)
           : fileRevision(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: artifact.path },
@@ -789,8 +846,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     let prepared: Awaited<ReturnType<typeof prepareJsonlMigration>>
     let validateRelatedSources: () => Promise<void>
     try {
-      const children = async () => (await this.listArtifacts(signal)).artifacts
-        .filter(source => source.header.origin === 'subagent' && source.header.parentSession === id)
+      const children = async () => this.relatedChildSources(id, signal)
       const sources = await children()
       const related = await prepareCatalogFacts(id, sources, this.compression, signal)
       for (const failure of related.failures) {
@@ -1222,32 +1278,174 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return results
   }
 
-  /** Historical logical events depend on the corpus, including members with unreadable headers. */
-  private async historicalCorpusRevision(signal?: AbortSignal): Promise<string> {
-    const paths = (await this.listGenerations(signal)).map(source => source.sourcePath)
-    const entries = settledValues(await settleLimited(this.listLimit, paths, async (path) => {
+  /**
+   * Revision token of one historical session's related-source dependencies:
+   * the physical generations stored in each direct subagent child's Session
+   * directory. The incoming migration of a historical log consumes exactly
+   * these children (see {@link relatedChildSources}), so unrelated sessions
+   * never move this token while any real child change does.
+   * @param parentId - historical session whose related sources are witnessed.
+   * @param signal - optional cancellation observed between directory reads.
+   * @param children - listing-local membership; omitted for a fresh standalone lookup.
+   * @returns a digest over sorted `[path, fileRevision]` child-generation entries.
+   */
+  private async historicalChildrenRevision(
+    parentId: SessionId,
+    signal?: AbortSignal,
+    children?: readonly CatalogEntry[],
+  ): Promise<string> {
+    const entries: Array<[string, string]> = []
+    for (const child of children ?? await this.relatedChildren(parentId, signal)) {
+      for (const generation of await this.listLimit(() => this.generationIdentities(child.dir, signal))) {
+        entries.push([generation.path, fileRevision(generation.identity)])
+      }
+    }
+    entries.sort((left, right) => left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0)
+    const hash = createHash('sha256')
+    for (const entry of entries) {
       signal?.throwIfAborted()
+      hash.update(JSON.stringify(entry))
+    }
+    signal?.throwIfAborted()
+    return hash.digest('hex')
+  }
+
+  /**
+   * Resolve the header-indexed direct children of one parent through the
+   * shared directory catalog. This is the exact related-source set the
+   * historical migration consumes: subagent sessions whose stored header names
+   * the parent, discovered once per corpus change instead of per old session.
+   * @param parentId - parent whose related children are requested.
+   * @param signal - optional cancellation observed between directory reads.
+   * @returns catalog entries for every direct child, in no promised order.
+   */
+  private async relatedChildren(parentId: SessionId, signal?: AbortSignal): Promise<CatalogEntry[]> {
+    await this.refreshRelatedCatalog(signal)
+    const children: CatalogEntry[] = []
+    for (const entry of this.artifactCatalog.values()) {
+      if (entry.header.origin === 'subagent' && entry.header.parentSession === parentId) children.push(entry)
+    }
+    return children
+  }
+
+  /**
+   * Build the migration inputs for one parent's direct children: each child's
+   * currently selected generation paired with its own readable header. A child
+   * whose selected generation is missing or unreadable is left out exactly as
+   * the artifact listing leaves it out, so preparation and revision agree.
+   * @param parentId - parent whose related sources are requested.
+   * @param signal - optional cancellation forwarded through header reads.
+   * @returns header-indexed child sources for `prepareCatalogFacts`.
+   */
+  private async relatedChildSources(
+    parentId: SessionId,
+    signal?: AbortSignal,
+  ): Promise<Array<{ header: SessionHeader; path: string }>> {
+    const sources: Array<{ header: SessionHeader; path: string }> = []
+    for (const child of await this.relatedChildren(parentId, signal)) {
+      signal?.throwIfAborted()
+      const selected = await this.resolveGenerationInDirectory(child.dir, signal)
+      if (selected === undefined) continue
+      let header: SessionHeader | undefined
       try {
-        return [path, fileRevision(await stat(path, { bigint: true }))] as const
+        header = (await this.readGenerationHeader(selected, undefined, signal))?.header
+      } catch (error: unknown) {
+        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) continue
+        throw error
+      }
+      if (header === undefined) continue
+      if (header.id !== child.id
+        || header.origin !== 'subagent'
+        || header.parentSession !== parentId) continue
+      sources.push({ header, path: selected.sourcePath })
+    }
+    return sources
+  }
+
+  /**
+   * Stat every canonical generation file in one Session directory.
+   * @param dir - the Session directory to witness.
+   * @param signal - optional cancellation observed between stats.
+   * @returns each generation path with the physical identity the digest uses.
+   */
+  private async generationIdentities(
+    dir: string,
+    signal?: AbortSignal,
+  ): Promise<Array<{ path: string; identity: JsonlPhysicalIdentity }>> {
+    signal?.throwIfAborted()
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error: unknown) {
+      if (isENOENT(error)) return []
+      throw error
+    }
+    const generations: Array<{ path: string; identity: JsonlPhysicalIdentity }> = []
+    for (const entry of entries) {
+      if (parseGenerationLogFilename(entry.name, this.oppositeCompression()) !== undefined) {
+        throw this.encodingMismatch(join(dir, entry.name))
+      }
+      if (parseGenerationLogFilename(entry.name, this.compression) === undefined) continue
+      const path = join(dir, entry.name)
+      try {
+        generations.push({ path, identity: await stat(path, { bigint: true }) })
       } catch (error: unknown) {
         if (!isENOENT(error)) throw error
-        return [path, 'missing'] as const
       }
-    }))
-    signal?.throwIfAborted()
-    return corpusDigest(entries)
+      signal?.throwIfAborted()
+    }
+    return generations
+  }
+
+  /**
+   * Bring the shared directory catalog up to date with Session directories
+   * created or removed since the last scan. Only newly discovered directories
+   * pay a header read, so one observation round serves every historical
+   * session's related-source lookups. Concurrent refreshes share entries for
+   * the same directory; distinct directories with the same Session id reject.
+   * @param signal - optional cancellation observed between directory reads.
+   */
+  private async refreshRelatedCatalog(signal?: AbortSignal): Promise<void> {
+    const seen = new Set<string>()
+    for (const project of await this.listLimit(() => this.listProjectDirs(signal))) {
+      const dirs = await this.listLimit(() => this.listSessionDirs(project, signal))
+      for (const dir of dirs) {
+        signal?.throwIfAborted()
+        seen.add(dir)
+        if (this.artifactCatalog.has(dir)) continue
+        const selected = await this.listLimit(() => this.resolveGenerationInDirectory(dir, signal))
+        if (selected === undefined) continue
+        let header: SessionHeader | undefined
+        try {
+          header = (await this.listLimit(() => this.readGenerationHeader(selected, undefined, signal)))?.header
+        } catch (error: unknown) {
+          if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) continue
+          throw error
+        }
+        if (header === undefined) continue
+        // Another refresh may have published this directory during the header read.
+        if (this.artifactCatalog.has(dir)) continue
+        for (const existing of this.artifactCatalog.values()) {
+          if (existing.id === header.id) {
+            throw new Error(`duplicate JSONL session id "${header.id}" appears in multiple project directories`)
+          }
+        }
+        this.artifactCatalog.set(dir, { id: header.id, header, dir })
+      }
+    }
+    for (const dir of [...this.artifactCatalog.keys()]) {
+      if (!seen.has(dir)) this.artifactCatalog.delete(dir)
+    }
   }
 
   /**
    * Read every listed Session's generation header with one stat per generation.
    * @param signal - optional cancellation.
-   * @returns the readable artifacts, and the revision of every generation
-   *   (`missing` when it vanished) for {@link corpusDigest}.
+   * @returns the readable artifacts with their stat identities.
    */
-  private async listArtifacts(signal?: AbortSignal): Promise<{
-    artifacts: Array<GenerationHeader & { path: string; sourceVersion: number; identity: JsonlPhysicalIdentity }>
-    revisions: Array<readonly [string, string]>
-  }> {
+  private async listArtifacts(signal?: AbortSignal): Promise<Array<GenerationHeader & {
+    path: string; sourceVersion: number; identity: JsonlPhysicalIdentity
+  }>> {
     signal?.throwIfAborted()
     const generations = await this.listCheckedGenerations(signal)
     const previous = this.listedHeaders
@@ -1272,12 +1470,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
       return { selected, revision, identity, metadata }
     })
     const artifacts: Array<GenerationHeader & { path: string; sourceVersion: number; identity: JsonlPhysicalIdentity }> = []
-    const revisions: Array<readonly [string, string]> = []
     const ids = new Set<SessionId>()
     for (const outcome of headers) {
       if (outcome.status === 'rejected') throw outcome.reason
-      const { selected, revision, identity, metadata } = outcome.value
-      revisions.push([selected.sourcePath, revision])
+      const { selected, identity, metadata } = outcome.value
       if (identity === undefined || metadata === undefined) continue
       if (ids.has(metadata.header.id)) {
         throw new Error(`duplicate JSONL session id "${metadata.header.id}" appears in multiple project directories`)
@@ -1285,9 +1481,19 @@ export class JsonlSessionPersistence extends SessionPersistence {
       ids.add(metadata.header.id)
       artifacts.push({ ...metadata, path: selected.sourcePath, sourceVersion: selected.sourceVersion, identity })
     }
+    // This listing is one complete directory observation: publish it as the
+    // catalog so related-source lookups reuse it instead of rescanning.
+    // Retain known child identities when an opaque successor hides its header.
+    for (const artifact of artifacts) {
+      this.artifactCatalog.set(dirname(artifact.path), { id: artifact.header.id, header: artifact.header, dir: dirname(artifact.path) })
+    }
+    const seen = new Set(generations.map(generation => dirname(generation.sourcePath)))
+    for (const dir of this.artifactCatalog.keys()) {
+      if (!seen.has(dir)) this.artifactCatalog.delete(dir)
+    }
     signal?.throwIfAborted()
     this.listedHeaders = listed
-    return { artifacts, revisions }
+    return artifacts
   }
 
   /** Read one listed generation header; an unsupported or corrupt log is not a listed Session. */
@@ -1708,10 +1914,14 @@ export class JsonlSessionPersistence extends SessionPersistence {
       if (selected !== undefined) matches.push(selected)
     }
     if (matches.length > 1) {
-      throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
+      throw this.duplicateSession(id)
     }
     signal?.throwIfAborted()
     return matches[0]
+  }
+
+  private duplicateSession(id: SessionId): Error {
+    return new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
   }
 
   /** Require an existing configured root to be a readable directory. */
@@ -1808,13 +2018,28 @@ export class JsonlSessionPersistence extends SessionPersistence {
 
   /** List session-owned directories and reject the obsolete flat-file layout. */
   private async listSessionDirs(project: string, signal?: AbortSignal): Promise<string[]> {
+    const { dirs, legacy } = await this.projectLayout(project, signal)
+    const obsolete = legacy[0]
+    if (obsolete !== undefined) throw this.legacyLayout(obsolete)
+    return dirs
+  }
+
+  private async projectLayout(project: string, signal?: AbortSignal) {
     signal?.throwIfAborted()
+    const revision = fileRevision(await stat(project, { bigint: true }))
+    signal?.throwIfAborted()
+    const cached = this.catalogProjects.get(project)
+    if (cached?.revision === revision) return cached
     const entries = await readdir(project, { withFileTypes: true })
     signal?.throwIfAborted()
-    const legacy = entries.find(entry =>
-      entry.isFile() && (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd')))
-    if (legacy !== undefined) throw this.legacyLayout(join(project, legacy.name))
-    return entries.filter(entry => entry.isDirectory()).map(entry => join(project, entry.name))
+    const layout = {
+      revision,
+      dirs: entries.filter(entry => entry.isDirectory()).map(entry => join(project, entry.name)),
+      legacy: entries.filter(entry => entry.isFile() &&
+        (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd'))).map(entry => join(project, entry.name)),
+    }
+    this.catalogProjects.set(project, layout)
+    return layout
   }
 
   /** Reject a root that already belongs to the other physical encoding. */

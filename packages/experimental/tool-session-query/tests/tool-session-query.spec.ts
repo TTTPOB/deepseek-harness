@@ -140,10 +140,7 @@ class FakeQuery extends SessionQueryEngine {
   static eventSearch: (
     request: SessionEventSearchRequest,
     exec?: SessionSearchExecContext,
-  ) => Promise<SessionEventSearchPage> = request => Promise.resolve({
-    session: header(request.sessionId, '/work'),
-    items: [],
-  })
+  ) => Promise<SessionEventSearchPage> = () => Promise.resolve({ items: [] })
 
   static sessionRequests: SessionSearchRequest[] = []
   static eventRequests: SessionEventSearchRequest[] = []
@@ -152,10 +149,7 @@ class FakeQuery extends SessionQueryEngine {
 
   static reset(): void {
     this.sessionSearch = () => Promise.resolve({ items: [] })
-    this.eventSearch = request => Promise.resolve({
-      session: header(request.sessionId, '/work'),
-      items: [],
-    })
+    this.eventSearch = () => Promise.resolve({ items: [] })
     this.sessionRequests = []
     this.eventRequests = []
     this.searchSignals = []
@@ -316,11 +310,11 @@ describe('registration and schemas', () => {
       .not.toContain('tool:session-query')
   })
 
-  it('keeps generation-bound searches exclusive while exact observations remain parallel', async () => {
+  it('allows search and exact observations to execute alongside sibling calls', async () => {
     const mounted = await mount()
     const classifications = [
-      ['session_search', { query: 'q' }, 'exclusive'],
-      ['session_event_search', { query: 'q' }, 'exclusive'],
+      ['session_search', { query: 'q' }, 'parallel'],
+      ['session_event_search', { query: 'q' }, 'parallel'],
       ['session_trace', {}, 'parallel'],
       ['session_event_trace', { seq: 0 }, 'parallel'],
       ['session_event_read', { seq: 0 }, 'parallel'],
@@ -424,6 +418,7 @@ describe('input validation and translation', () => {
         { kind: 'availability', values: ['live'] },
         { kind: 'parent', values: ['parent', null] },
         { kind: 'cwd', values: ['/work'] },
+        { kind: 'exclude-ids', values: [mounted.caller.id] },
       ],
       eventFilters: [
         { kind: 'seq', from: 2, to: 9 },
@@ -1174,8 +1169,7 @@ describe('workspace authority and lineage redaction', () => {
     const movedHeader = header(target.id, '/outside')
 
     FakeQuery.eventSearch = () => Promise.resolve({
-      session: movedHeader,
-      items: [eventHit(target.id, SessionSeq(0), 'secret event hit')],
+      items: [{ ...eventHit(target.id, SessionSeq(0), 'secret event hit'), session: movedHeader }],
     })
     const search = await mounted.call('session_event_search', {
       session_id: target.id,
@@ -1259,7 +1253,7 @@ describe('workspace authority and lineage redaction', () => {
 })
 
 describe('search paging, prior-history bounds, titles, and cancellation', () => {
-  it('drains hidden internal pages to the authorized non-self cap and masks an unauthorized parent id', async () => {
+  it('passes caller exclusion on every page, deduplicates session hits, and masks an unauthorized parent id', async () => {
     const mounted = await mount({ maxSearchResults: 2 })
     const outside = await createSession(mounted.ctx, 'outside-parent-secret', '/outside')
     const a = await createSession(mounted.ctx, 'a', '/work')
@@ -1271,10 +1265,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     FakeQuery.sessionSearch = (request) => {
       if (request.cursor === undefined) {
         return Promise.resolve({
-          items: [
-            sessionHit('caller', '/work'),
-            sessionHit('unauthorized', '/outside'),
-          ],
+          items: [sessionHit('unauthorized', '/outside')],
           nextCursor: c1,
         })
       }
@@ -1286,7 +1277,8 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
       }
       return Promise.resolve({
         items: [
-          sessionHit('b', '/work', 'second'),
+          sessionHit(a.id, '/work', 'duplicate from reranking'),
+          sessionHit(b.id, '/work', 'second'),
           sessionHit('additional-authorized', '/work', 'third'),
         ],
       })
@@ -1296,6 +1288,9 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const output = text(result)
     expect(FakeQuery.sessionRequests).toHaveLength(3)
     expect(FakeQuery.sessionRequests.every(request => request.limit === undefined)).toBe(true)
+    for (const request of FakeQuery.sessionRequests) {
+      expect(request.sessionFilters).toContainEqual({ kind: 'exclude-ids', values: [mounted.caller.id] })
+    }
     expect(FakeQuery.sessionRequests.map(request => request.cursor)).toEqual([undefined, c1, c2])
     expect(output).toContain('Session a — Alpha')
     expect(output).toContain('Session b — Beta')
@@ -1304,7 +1299,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(output).toContain('Result cap reached')
   })
 
-  it('does not report a cap when only rejected hits remain after the authorized limit', async () => {
+  it('does not report a cap when only duplicate or rejected hits remain at the authorized limit', async () => {
     const mounted = await mount({ maxSearchResults: 1 })
     const cursor = brandString<SessionSearchCursor>('rejected-tail')
     FakeQuery.sessionSearch = request => request.cursor === undefined
@@ -1314,7 +1309,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
       })
       : Promise.resolve({
         items: [
-          sessionHit(mounted.caller.id, '/work'),
+          sessionHit('authorized', '/work', 'duplicate from reranking'),
           sessionHit('outside', '/outside'),
         ],
       })
@@ -1323,6 +1318,16 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(FakeQuery.sessionRequests.map(request => request.cursor)).toEqual([undefined, cursor])
     expect(output).toContain('Session authorized')
     expect(output).not.toContain('Result cap reached')
+  })
+
+  it('lets the model retry an index that is still warming without exposing provider diagnostics', async () => {
+    const mounted = await mount()
+    const secret = '/private/session-index'
+    FakeQuery.sessionSearch = () => Promise.reject(new SessionQueryError(secret, 'SESSION_QUERY_INDEX_WARMING'))
+    const result = await mounted.call('session_search', { query: 'needle' })
+    expect(errorCode(result)).toBe('SESSION_QUERY_INDEX_WARMING')
+    expect(text(result)).toContain('retry')
+    expect(JSON.stringify(result)).not.toContain(secret)
   })
 
   it.each([
@@ -1558,15 +1563,15 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves stale-cursor diagnostics without transparently restarting', async () => {
+  it('reports an invalid continuation without restarting or exposing provider diagnostics', async () => {
     const mounted = await mount({ maxSearchResults: 2 })
-    const cursor = brandString<SessionSearchCursor>('stale-next')
+    const cursor = brandString<SessionSearchCursor>('invalid-next')
     FakeQuery.sessionSearch = request => request.cursor === undefined
       ? Promise.resolve({ items: [], nextCursor: cursor })
-      : Promise.reject(new SessionQueryError('stale provider generation', 'SESSION_QUERY_STALE_CURSOR'))
+      : Promise.reject(new SessionQueryError('private provider diagnostic', 'SESSION_QUERY_INVALID_CURSOR'))
     const result = await mounted.call('session_search', { query: 'needle' })
-    expect(errorCode(result)).toBe('SESSION_QUERY_STALE_CURSOR')
-    expect(text(result)).toContain('retry the complete search call')
+    expect(errorCode(result)).toBe('SESSION_QUERY_INVALID_CURSOR')
+    expect(text(result)).toBe('Error: session search continuation is invalid')
     expect(FakeQuery.sessionRequests).toHaveLength(2)
   })
 
@@ -1602,15 +1607,12 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
 
   it('intersects current-session search with the event before the latest step and leaves other targets unchanged', async () => {
     const mounted = await mount()
-    FakeQuery.eventSearch = request => Promise.resolve({
-      session: header(request.sessionId, '/work'),
-      items: [eventHit(request.sessionId, SessionSeq(1))],
-    })
     await mounted.call('session_event_search', {
       query: 'prior',
       seq_from: 0,
       seq_to: 99,
     })
+    expect(FakeQuery.eventRequests[0]?.sessionFilters).toEqual([{ kind: 'id', values: [mounted.caller.id] }])
     expect(FakeQuery.eventRequests[0]?.filters).toContainEqual({ kind: 'seq', from: 0, to: 1 })
 
     const other = await createSession(mounted.ctx, 'other', '/work')
@@ -1620,6 +1622,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
       seq_from: 0,
       seq_to: 99,
     })
+    expect(FakeQuery.eventRequests[1]?.sessionFilters).toEqual([{ kind: 'id', values: [other.id] }])
     expect(FakeQuery.eventRequests[1]?.filters).toContainEqual({ kind: 'seq', from: 0, to: 99 })
   })
 
@@ -1646,21 +1649,17 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
 
     const other = await createSession(mounted.ctx, 'paged-events', '/work')
     const cursor = brandString<SessionSearchCursor>('events-next')
+    const hit = (seq: number, snippet?: string) => ({ ...eventHit(other.id, SessionSeq(seq), snippet), session: other.header })
     FakeQuery.eventSearch = request => request.cursor === undefined
-      ? Promise.resolve({
-        session: header(other.id, '/work'),
-        items: [eventHit(other.id, SessionSeq(1))],
-        nextCursor: cursor,
-      })
-      : Promise.resolve({
-        session: header(other.id, '/work'),
-        items: [eventHit(other.id, SessionSeq(2)), eventHit(other.id, SessionSeq(3))],
-      })
+      ? Promise.resolve({ items: [hit(1)], nextCursor: cursor })
+      : Promise.resolve({ items: [hit(1, 'duplicate from reranking'), hit(2), hit(3)] })
     const result = await mounted.call('session_event_search', {
       session_id: other.id,
       query: 'q',
     })
     expect(FakeQuery.eventRequests.map(request => request.cursor)).toEqual([undefined, cursor])
+    expect(text(result)).toContain('seq 2')
+    expect(text(result)).not.toContain('duplicate from reranking')
     expect(text(result)).toContain('Result cap reached')
   })
 

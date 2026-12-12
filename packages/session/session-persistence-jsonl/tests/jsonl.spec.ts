@@ -53,6 +53,7 @@ const listingProbe = vi.hoisted(() => ({
   maxInFlight: 0,
   paths: [] as string[],
   failures: new Map<string, Error>(),
+  directoryReads: new Map<string, number>(),
 }))
 
 const readTally = vi.hoisted(() => ({
@@ -79,7 +80,6 @@ const pausedRead = vi.hoisted(() => ({
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   const probeListingRead = async <T>(path: string, read: () => Promise<T>): Promise<T> => {
-    listingProbe.paths.push(path)
     listingProbe.inFlight += 1
     listingProbe.maxInFlight = Math.max(listingProbe.maxInFlight, listingProbe.inFlight)
     try {
@@ -125,7 +125,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
     }) as typeof actual.readFile,
     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
-      if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.readdir(...args))
+      if (listingProbe.active) {
+        const path = String(args[0])
+        listingProbe.directoryReads.set(path, (listingProbe.directoryReads.get(path) ?? 0) + 1)
+        listingProbe.paths.push(path)
+        return probeListingRead(path, () => actual.readdir(...args))
+      }
       if (String(args[0]) === readdirFailure.path && readdirFailure.error !== undefined) {
         throw readdirFailure.error
       }
@@ -1304,9 +1309,9 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
       .rejects.toThrow(/released v0 physical header lacks required member "type"/)
   })
 
-  it('tracks a disappearing corpus member and propagates its storage faults in historical revisions', async () => {
+  it('tracks a disappearing related child and propagates its storage faults in historical revisions', async () => {
     const parent = meta('corpus-revision-parent', '/work')
-    const child = meta('corpus-revision-child', '/work')
+    const child = { ...meta('corpus-revision-child', '/work'), origin: 'subagent' as const, parentSession: parent.id }
     for (const header of [parent, child]) {
       const path = historicalLogPath(root, header.cwd, header.id)
       await mkdir(dirname(path), { recursive: true })
@@ -2108,7 +2113,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
 
   it('forwards list cancellation and awaits in-flight discovery cleanup', async () => {
     const persistence = ctx.sessionPersistence as unknown as {
-      listArtifacts(signal?: AbortSignal): Promise<{ artifacts: never[]; revisions: never[] }>
+      listArtifacts(signal?: AbortSignal): Promise<never[]>
     }
     const started = Promise.withResolvers<AbortSignal>()
     const cleanup = Promise.withResolvers<undefined>()
@@ -2116,7 +2121,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       if (signal === undefined) throw new Error('expected list signal')
       started.resolve(signal)
       await cleanup.promise
-      return { artifacts: [], revisions: [] }
+      return []
     })
     const reason = new Error('JSONL list discovery cancelled')
     const controller = new AbortController()
@@ -2942,6 +2947,62 @@ describe('JsonlSessionPersistence listing concurrency', () => {
   async function directoriesOf(dir: string): Promise<string[]> {
     return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name))
   }
+
+  it('does not enumerate projects again for each id in a batch observation', async () => {
+    const persistence = listingCtx.sessionPersistence
+    const cwds = ['/many-a', '/many-b', '/many-c']
+    const headers = Array.from({ length: 9 }, (_, i) => meta(`many-${i}`, cwds[i % cwds.length]))
+    for (const header of headers) await writeLog(persistence, header, oneTurnLog())
+    await persistence.list()
+
+    const scan = async (ids: readonly SessionId[]) => {
+      listingProbe.directoryReads.clear()
+      const observe = await persistence.prepareStats!(ids)
+      const results = await Promise.all(ids.map(observe))
+      expect(results.map(result => result?.header.id)).toEqual(ids)
+      return listingProbe.directoryReads.get(listingRoot)
+    }
+    const ids = headers.map(header => header.id)
+    listingProbe.active = true
+    const small = await scan(ids.slice(0, cwds.length))
+    expect(small).toBeGreaterThan(0)
+    expect(await scan(ids)).toBe(small)
+  })
+
+  it('observes a fresh revision after listing the project layout', async () => {
+    const source = meta('fresh-batch-source', '/project-a')
+    const other = meta('fresh-batch-other', '/project-b')
+    const events = oneTurnLog()
+    const persistence = listingCtx.sessionPersistence
+    await writeLog(persistence, source, events)
+    await writeLog(persistence, other, events)
+    const old = (await persistence.list()).find(row => row.header.id === source.id)!
+    const observe = await persistence.prepareStats!([source.id, other.id])
+
+    const writer = await persistence.open(source.id, 'write')
+    await writer.append([{ type: 'turn/start', seq: SessionSeq(events.length), time: 100, data: { turn: 2 } }])
+    await writer.close()
+    const observed = await observe(source.id)
+    expect(observed?.revision).not.toBe(old.revision)
+    expect(observed).toEqual(await persistence.stat(source.id))
+  })
+
+  it('rejects a duplicate id added after listing without hiding another batch item', async () => {
+    const source = meta('duplicate-batch-source', '/project-a')
+    const other = meta('available-batch-other', '/project-b')
+    const persistence = listingCtx.sessionPersistence
+    await writeLog(persistence, source, oneTurnLog())
+    await writeLog(persistence, other, oneTurnLog())
+    await persistence.list()
+
+    const original = rawLogPath(listingRoot, source.cwd, source.id)
+    const duplicate = rawLogPath(listingRoot, other.cwd, source.id)
+    await mkdir(dirname(duplicate), { recursive: true })
+    await writeFile(duplicate, await readFile(original))
+    const observe = await persistence.prepareStats!([source.id, other.id])
+    await expect(observe(source.id)).rejects.toThrow(/duplicate JSONL session id/)
+    await expect(observe(other.id)).resolves.toMatchObject({ header: other })
+  })
 
   it('validates listConcurrency as a positive integer that defaults to 3', () => {
     expect(JsonlSessionPersistence.Config({ root: listingRoot }).listConcurrency).toBe(3)

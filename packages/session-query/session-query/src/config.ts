@@ -23,6 +23,12 @@ export interface Config {
    * against this bound until released. Defaults to 5.
    */
   preparedSessionCacheSize?: number
+  /** Persisted metadata catalog freshness window in milliseconds; 0 disables reuse. Defaults to 5000. */
+  metadataCacheTtlMs?: number
+  /** Session listing snapshot lifetime in milliseconds. Defaults to 60000. */
+  sessionPageSnapshotTtlMs?: number
+  /** Maximum retained session listing snapshots. Defaults to 8. */
+  sessionPageSnapshotCapacity?: number
 }
 
 /** Stable machine-routable failure taxonomy for session reads, traces, and search. */
@@ -31,11 +37,13 @@ export type SessionQueryErrorCode =
   | 'SESSION_QUERY_CORRUPT_SESSION'
   | 'SESSION_QUERY_EVENT_NOT_FOUND'
   | 'SESSION_QUERY_INDEX_FAILED'
+  | 'SESSION_QUERY_INDEX_WARMING'
   | 'SESSION_QUERY_INVALID_CONFIG'
   | 'SESSION_QUERY_INVALID_CURSOR'
   | 'SESSION_QUERY_INVALID_FILTER'
   | 'SESSION_QUERY_INVALID_LIMIT'
   | 'SESSION_QUERY_INVALID_QUERY'
+  | 'SESSION_QUERY_EXCLUSION_ONLY'
   | 'SESSION_QUERY_INVALID_LINEAGE'
   | 'SESSION_QUERY_INVALID_SURFACE'
   | 'SESSION_QUERY_INVALID_WINDOW'
