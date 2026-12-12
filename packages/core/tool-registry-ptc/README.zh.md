@@ -25,7 +25,9 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-将此行加入已经挂载 `dsh-tools` 的组合。插件在挂载作用域中安装一个 PTC 根注册表：其唯一条目 `run_code` 运行的程序可以调用该作用域中 Agent 看到的每个工具，系统提示词则把这些工具声明为生成的 SDK。Agent 使用最近的根注册表，每个作用域只允许一个；根注册表的选择与不可用的根注册表由 [tools 包](../tools/README.zh.md#compose-registries)负责。
+将此行加入已经挂载 `dsh-tools` 的组合。插件在挂载作用域中安装一个 PTC 根注册表：其默认条目 `run_code` 运行的程序可以调用该作用域中 Agent 看到的每个工具，系统提示词则把这些工具声明为生成的 SDK。Agent 使用最近的根注册表，每个作用域只允许一个；根注册表的选择与不可用的根注册表由 [tools 包](../tools/README.zh.md#compose-registries)负责。
+
+在 `config` 中设置 `ptcNativeTools: [context_compress]`，即可直接调用该工具，也能在程序中调用。默认列表为空。仅当前作用域可见的绑定会成为直接入口；重复的名称不会增加入口。
 
 ```yaml
 - name: '@deepseek-ai/dsh-tool-registry-ptc'

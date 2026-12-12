@@ -69,6 +69,8 @@ profile 编辑器可从 `@deepseek-ai/dsh-ptc-runtime-node/configuration` 导入
 
 ### 执行与结果
 
+所有模式都支持原样文本：用 `@` 加至少两个反引号开头，以长度完全相同的一串反引号结束。开头紧随的一个 LF 或 CRLF 会省略。引号、反斜杠和插值标记都按原文保留。若正文中有等长的反引号串，请加宽分隔符。未闭合时会标出起始位置；若解析器能定位类型擦除失败，诊断会显示原始源码行和从 1 开始的行列号。
+
 `per-call` 模式中的程序是异步函数体：支持顶层 `await` 与 `return`，且只接受可擦除 TypeScript。Node 全局变量仍然可用，函数体可声明局部 `process`，例如 `const process = await import("node:process")`。成功调用以 `result.value` 返回无损 JSON 值，以 `result.output` 按顺序返回捕获的文本和图片。`result.sandbox` 独立于程序结果报告所选模式、观察到的拒绝，以及后端完整或部分的强制能力。
 
 将未修改的原结果直接作为参数传给 `inspect(...values)` 时，会使用绑定附带的文本。宿主绑定通过 `PtcInspectableValue` 提供文本；程序仍收到 JSON 对象或数组。拷贝、选定字段、修改后的结果，以及嵌套在其他值中的结果，使用普通格式。进程保存原值、初始快照与展示文本的关联；程序对象的属性不携带该关联。

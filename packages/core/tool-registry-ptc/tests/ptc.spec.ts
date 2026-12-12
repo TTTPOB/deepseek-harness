@@ -76,6 +76,7 @@ function printed(value: JsonValue): PtcRunResult {
 }
 
 interface SetupOptions {
+  ptcNativeTools?: string[]
   mode?: 'native' | 'ptc'
   maxSubCallsPerMinute?: number
   maxParallelSubCalls?: number
@@ -91,6 +92,7 @@ async function setup(options: SetupOptions = {}) {
   await ctx.plugin(SystemPrompt, { ...options.toolOrder ? { toolOrder: options.toolOrder } : {} })
   await ctx.plugin(ToolRuntime)
   const executor = options.mode === 'native' ? mountNativeRoot(ctx) : new PtcToolRegistry(ctx, { name: RUN_CODE_NAME, config: {
+    ...options.ptcNativeTools === undefined ? {} : { ptcNativeTools: options.ptcNativeTools },
     ...options.maxSubCallsPerMinute !== undefined ? { maxSubCallsPerMinute: options.maxSubCallsPerMinute } : {},
     ...options.maxParallelSubCalls !== undefined ? { maxParallelSubCalls: options.maxParallelSubCalls } : {},
   } })
@@ -315,6 +317,35 @@ it('logs detached frozen nested metadata without changing the binding value or l
 })
 
 describe('mode-aware wire contribution', () => {
+  it('offers only visible native exceptions directly while retaining the same program bindings', async () => {
+    const { ctx, runtime } = await setup({ ptcNativeTools: ['echo', 'echo', 'absent', RUN_CODE_NAME] })
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    const calls = registerEcho(ctx)
+    const privateCalls = registerEcho(ctx, 'nested')
+    const { scope, agent } = await mintAgentScope(ctx)
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent, toolStep })
+    expect(assembly.tools.map(tool => tool.name).sort()).toEqual(['echo', RUN_CODE_NAME].sort())
+    const rule = assembly.sections.find(section => section.name === 'tools:ptc-only')?.text
+    expect(rule).toContain('`echo`')
+    expect(rule).not.toContain('absent')
+    expect(assembly.sections.find(section => section.name === 'tools:sdk')?.text).toContain('echo: {')
+    const invoke = (name: string, args: Record<string, string> = { value: 'direct' }) => executeCall(ctx, {
+      signal: testToolSignal, callId: brandString<ToolCallId>(name), name, arguments: args, agent, toolStep,
+    })
+    expect((await invoke('echo')).isError).toBe(false)
+    expect((await invoke('nested')).error?.info?.code).toBe('UNKNOWN_TOOL')
+    runtime.behavior = async request => printed(await request.bindings[0]!.functions.echo!({ value: 'nested' }))
+    expect((await invoke(RUN_CODE_NAME, { code: 'program', description: 'Call an exception' })).isError).toBe(false)
+    scope.ctx.tools.restrict({ deny: ['echo'] })
+    expect((await invoke('echo')).error?.info?.code).toBe('UNKNOWN_TOOL')
+    const restricted = await assembleStep(ctx, agent)
+    expect(restricted.tools.map(tool => tool.name)).toEqual([RUN_CODE_NAME])
+    expect(restricted.sections.find(section => section.name === 'tools:ptc-only')?.text).not.toContain('`echo`')
+    expect(calls).toEqual([{ value: 'direct' }, { value: 'nested' }])
+    expect(privateCalls).toEqual([])
+  })
+
   it('renders the guidance of a tool the root binds in programs while the scope can call it', async () => {
     const { ctx } = await setup()
     ctx.tools.register(defineTool({

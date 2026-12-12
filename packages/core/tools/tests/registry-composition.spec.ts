@@ -84,6 +84,25 @@ const misconfigured = (name: string): unknown => ({
 })
 
 describe('root registries', () => {
+  it('filters only presented schemas, with scoped eager loading and reversible disposal', async () => {
+    const ctx = await mount({ toolOrder: ['late', 'eager', TOOL_ORDER_REST] })
+    const { scope, agent } = await agentScope(ctx, 'filtered')
+    ctx.tools.register(tool('late'))
+    ctx.tools.register({ ...tool('eager'), deferLoading: true })
+    const step = ToolStep.capture(ctx.tools, agent)
+    const show = async () => (await ctx.systemPrompt.assemble({ scope: agent, toolStep: step })).tools
+    const remove = scope.ctx.tools.setPresentationFilter((tool, viewer, current) =>
+      viewer === agent && current === step && tool.name === 'eager' ? 'eager' : false)
+    expect((await show()).map(schema => [schema.name, schema.deferLoading])).toEqual([['eager', undefined]])
+    expect(text(await call(ctx, 'late', agent, step))).toBe('ran:late')
+    expect((await ctx.systemPrompt.assemble()).tools.map(schema => schema.name)).toEqual(['late', 'eager'])
+    const hide = ctx.tools.setPresentationFilter(tool => tool.name !== 'eager')
+    expect(await show()).toEqual([])
+    hide()
+    remove()
+    expect((await show()).map(schema => [schema.name, schema.deferLoading])).toEqual([['late', undefined], ['eager', true]])
+  })
+
   it('declares and runs the tools a native root\'s scope sees', async () => {
     const ctx = await mount()
     const { scope, agent } = await agentScope(ctx, 'a')

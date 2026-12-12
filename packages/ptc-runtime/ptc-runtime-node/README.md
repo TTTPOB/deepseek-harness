@@ -69,6 +69,8 @@ Profile editors can import `resolvePersistentExecution` from `@deepseek-ai/dsh-p
 
 ### Execution and results
 
+All modes accept verbatim text opened by `@` and at least two backticks and closed by a run of exactly the same width. One immediate LF or CRLF is omitted. Quotes, backslashes and interpolation markers stay literal. Choose a wider delimiter if the text contains an equal-length run. An unclosed literal reports its opener. When the parser can locate a type-stripping failure, diagnostics show the original line and one-based line and column.
+
 In `per-call` mode, programs are async function bodies: top-level `await` and `return` work, and only erasable TypeScript is accepted. Node globals remain available, and a function body may declare a local `process`, including `const process = await import("node:process")`. A successful call returns its lossless-JSON value as `result.value` and captured text and images as ordered `result.output` entries. `result.sandbox` reports the selected mode, observed denial and the backend's full or partial enforcement independently of the program outcome.
 
 `inspect(...values)` uses binding-supplied text for an unchanged result passed directly as an argument. A host binding supplies this text through `PtcInspectableValue`; the program still receives the JSON object or array. Copies, selected fields, modified results, and results nested inside another value use ordinary formatting. The process owns the association with the original value and its initial snapshot; program properties do not carry it.

@@ -25,7 +25,9 @@ Use this root registry when models should call tools through `run_code` programs
 <a id="use-this-package"></a>
 ## Use this package
 
-Add this row to a composition with `dsh-tools` mounted. The plugin installs a PTC root in the mounting scope: its only entry, `run_code`, runs programs that call every tool the scope's Agents see, and the system prompt declares those tools as a generated SDK. Agents use the nearest root, and each scope allows one; the [tools package](../tools/README.md#compose-registries) owns root selection and unavailable roots.
+Add this row to a composition with `dsh-tools` mounted. The plugin installs a PTC root in the mounting scope: its default entry, `run_code`, runs programs that call every tool the scope's Agents see, and the system prompt declares those tools as a generated SDK. Agents use the nearest root, and each scope allows one; the [tools package](../tools/README.md#compose-registries) owns root selection and unavailable roots.
+
+Set `ptcNativeTools: [context_compress]` in `config` to allow direct calls to that tool as well as program calls. The list defaults to empty. Only bindings visible in the current scope become direct entries; repeated names do not add entries.
 
 ```yaml
 - name: '@deepseek-ai/dsh-tool-registry-ptc'

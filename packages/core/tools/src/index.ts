@@ -98,9 +98,12 @@ interface RootSelection {
   registry: ToolRegistry | undefined
 }
 
+type PresentationFilter = (definition: ToolDefinition, scope: ScopeKey | undefined, toolStep: ToolStep | undefined) => boolean | 'eager'
+
 class GuardLayer {
+  readonly filters = new AnonymousEntries<PresentationFilter>()
   readonly guards = new AnonymousEntries<ToolGuard>()
-  isEmpty(): boolean { return this.guards.isEmpty() }
+  isEmpty(): boolean { return this.guards.isEmpty() && this.filters.isEmpty() }
 }
 
 /**
@@ -146,11 +149,35 @@ export class ToolsService extends Service implements ToolRegistry {
       const declared = toolStep !== undefined && toolStep.agent === scope
         ? toolStep.declarations
         : this.getAll(scope)
+      const filters = [this.guards.global, ...this.guards.chainLayers(scope)].flatMap(layer => [...layer.filters.values()])
+      const schemas = declared.flatMap(definition => {
+        let eager = false
+        for (const filter of filters) {
+          const decision = filter(definition, scope, toolStep)
+          if (!decision) return []
+          if (decision === 'eager') eager = true
+        }
+        const schema = projectToolSchema(definition, false)
+        if (!eager || !schema.deferLoading) return [schema]
+        const { name, description, parameters } = schema
+        return [{ name, description, parameters }]
+      })
       return {
-        schemas: declared.map(definition => projectToolSchema(definition, false)),
+        schemas,
         knownNames: [...new Set([...declared.map(definition => definition.name), ...this.names(scope).known])],
       }
     })
+  }
+
+  /**
+   * Narrow the schemas shown to the model without changing known names, guidance,
+   * step declarations or execution permissions. All inherited filters must agree.
+   * Use restrictions or guards for access control.
+   * @param filter - return false to hide a schema, true to preserve it or 'eager' to omit deferLoading.
+   * @returns the disposer removing this filter.
+   */
+  setPresentationFilter(filter: PresentationFilter): () => void {
+    return this.guards.effect(this.ctx, layer => layer.filters.append(filter), { label: 'tools.setPresentationFilter()' })
   }
 
   /**
@@ -362,7 +389,7 @@ export class ToolsService extends Service implements ToolRegistry {
 
   /**
    * Resolve one entry of the root a scope selects: a native root resolves the
-   * scope's registrations, a PTC root only its program entry.
+   * scope's registrations, a PTC root its program entry and any configured visible bindings.
    * @param name - entry name.
    * @param scope - the viewing scope (the agent); omitted reads the root the unscoped context selects.
    * @returns the root's entry, or undefined when the root has none with that name.
@@ -377,7 +404,7 @@ export class ToolsService extends Service implements ToolRegistry {
   /**
    * List the entries of the root a scope selects, which its model steps
    * declare: a native root lists the scope's registrations after shadowing and
-   * restrictions, a PTC root only its program entry.
+   * restrictions, a PTC root its program entry and any configured visible bindings.
    * @param scope - the viewing scope (the agent); omitted reads the root the unscoped context selects.
    * @returns the root's entries.
    * @throws ToolRegistryUnavailableError when the scope's selected root is missing or unloaded.

@@ -9,8 +9,8 @@ import type { ToolStep } from './step.ts'
 
 /**
  * A set of directly callable entries. Native registries expose their tools as
- * entries; a PTC registry exposes one program entry and calls its other tools
- * from programs. Registrations and inclusions return their exact disposers.
+ * entries; a PTC registry exposes a program entry and selected bindings.
+ * Registrations and inclusions return their exact disposers.
  * `ctx.tools.execute()` runs the entries of the selected root, so a registry
  * owns no batch execution of its entries.
  */

@@ -78,12 +78,14 @@ ctx.tools.register(defineTool({
 - name: '@deepseek-ai/dsh-tool-registry-native'
 ```
 
-[原生](../tool-registry-native/README.zh.md)根注册表直接提供每个可见工具；[PTC](../tool-registry-ptc/README.zh.md) 根注册表提供 `run_code`，并把这些工具声明为生成的 SDK。Agent 步骤的并发上限使用 [agent-loop 配置](../agent-loop/README.zh.md)。PTC 根注册表的提示词段遵循普通[段生命周期规则](../system-prompt/README.zh.md)：卸载该根注册表后，下一次组装会使这些段退役。
+[原生](../tool-registry-native/README.zh.md)根注册表直接提供每个可见工具；[PTC](../tool-registry-ptc/README.zh.md) 根注册表提供 `run_code` 和配置中指定的可见例外，并把这些工具声明为生成的 SDK。Agent 步骤的并发上限使用 [agent-loop 配置](../agent-loop/README.zh.md)。PTC 根注册表的提示词段遵循普通[段生命周期规则](../system-prompt/README.zh.md)：卸载该根注册表后，下一次组装会使这些段退役。
 
 <a id="per-agent-tools"></a>
 ### 按 Agent 提供工具
 
-在每个模型步骤之前，AgentLoop 把 `ctx.tools.getAll(agent)` 捕获为 `ToolStep`。该步骤的提示词声明这些条目，其批次调用与程序调用只执行这些确切的定义；模型响应期间注册或替换的工具从下一个步骤起生效，而对已声明、但其提供方已将其移除或为该 Agent 撤下的工具的调用以 `UNKNOWN_TOOL` 失败。模型直接调用根注册表只在程序中绑定的工具时，该调用会在 `tools/pre-execute`、审批、守卫和执行包装层之前以 `UNKNOWN_TOOL` 失败，其消息会列出该步骤可以调用的条目。调用任何地方都未注册的名称，或调用因限制或其提供方而未向该 Agent 提供的工具时，策略照常运行，调用随后在分发时失败。分发恰好运行准备该调用时捕获的定义。请求重试保留该步骤的工具。
+在每个模型步骤之前，AgentLoop 把 `ctx.tools.getAll(agent)` 捕获为 `ToolStep`。提示词默认声明这些条目，其批次调用与程序调用只执行这些确切的定义；模型响应期间注册或替换的工具从下一个步骤起生效，而对已声明、但其提供方已将其移除或为该 Agent 撤下的工具的调用以 `UNKNOWN_TOOL` 失败。模型直接调用根注册表只在程序中绑定的工具时，该调用会在 `tools/pre-execute`、审批、守卫和执行包装层之前以 `UNKNOWN_TOOL` 失败，其消息会列出该步骤可以调用的条目。调用任何地方都未注册的名称，或调用因限制或其提供方而未向该 Agent 提供的工具时，策略照常运行，调用随后在分发时失败。分发恰好运行准备该调用时捕获的定义。请求重试保留该步骤的工具。
+
+调用 `ctx.tools.setPresentationFilter((definition, scope, toolStep) => …)` 只控制模型收到的工具 schema。返回 `false` 隐藏，返回 `true` 保留，返回 `"eager"` 移除 `deferLoading`。作用域继承的任一过滤器都能隐藏条目。已知名称、工具指引、步骤声明与执行权限不变，因此延迟发现的工具仍可调用；限制访问请用 `restrict` 或 `guard`。
 
 工具依赖 Agent 状态的提供方会引入一个 `AgentToolRegistry`（与 `ToolStep`、`NativeToolRegistry` 一起从 `@deepseek-ai/dsh-tools/pipeline` 导出），把该工具注册在其中，并在状态变化时调用 `set(agent, names)`：Agent 创建或恢复时、插件加载时（针对已存在的 Agent）、状态本身变化时，以及空白会话的预设变化（`agent-preset/selected`）把活跃 Agent 移入该提供方所属预设时。步骤使用的是它开始之前已设置的工具。不限作用域的视图列出每个已注册工具，因此限制与 `toolOrder` 可以在 Agent 看到该工具之前指名它；不带 Agent 的调用会到达工具主体，工具主体在需要 Agent 时检查 `exec.agent`。Web 工具在该 Agent 的模型路由、某个凭据或 Web 提供方变化时调用 `set()`；Plan、Office 与 Team 在各自的状态变化时调用它。按 Agent 提供工具的提供方依据自己的注册表为每个 Agent 决定其使用指引，例如 `registry.get(name, agent)`。
 
@@ -188,7 +190,7 @@ ctx.tools.register(defineTool({
 
 #### 模型看到什么
 
-循环会保留模型发出的参数与注册表的最终内容。任何抛出异常或遭到拒绝的调用，都会转换为确切的 `Error: <message>`；结构化的用户可见失败详情不会加入该消息。PTC mode 只返回外层程序打印的行与呈现后的返回值；两者都为空时返回 `(run_code completed with no output)`；失败时返回 `Error: code run failed (<kind>): <message>`，并根据是否存在已捕获内容，在其后附加 `Captured output:` 与捕获的行。内部分发事件只保留在日志中；成功且含图片的子结果会在外层结果之后作为带来源归属的上下文追加。
+循环会保留模型发出的参数与注册表的最终内容。任何抛出异常或遭到拒绝的调用，都会转换为确切的 `Error: <message>`；结构化的用户可见失败详情不会加入该消息。抛出的对象没有字符串消息时，工具最多展示 1,024 个 UTF-16 码元的 JSON 预览（含截断标记）；无法序列化时尝试转成字符串。PTC mode 展示外层程序显式输出的内容；没有输出时返回 `(run_code completed with no output)`；失败时返回 `Error: code run failed (<kind>): <message>`，并根据是否存在已捕获内容，在其后附加 `Captured output:` 与捕获的行。内部分发事件只保留在日志中；成功且含图片的子结果会在外层结果之后作为带来源归属的上下文追加。
 
 #### Token 影响
 

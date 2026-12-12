@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-registry-ptc-disclosure.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-12-registry-ptc-disclosure.md
+/agent-note-ptc-direct-entries-and-deferred-schemas-in-the-registry:
+  en: 3e08e0e3cd06ff28
+  zh: da045c8fa35599d4
+/agent-note-ptc-direct-entries-and-deferred-schemas-in-the-registry/problem:
+  en: 45a8fbada42dad18
+  zh: 5b0e7d5a27bd69d7
+/agent-note-ptc-direct-entries-and-deferred-schemas-in-the-registry/decision:
+  en: 13d00437c7f35d1e
+  zh: 64a20f7e0609c9c4
+/agent-note-ptc-direct-entries-and-deferred-schemas-in-the-registry/alternatives-considered:
+  en: 3a2e3383a036ed67
+  zh: 04371715827eb30b
+/agent-note-ptc-direct-entries-and-deferred-schemas-in-the-registry/consequences:
+  en: 87ea3a1085390511
+  zh: 79863b2c6ffb49d6

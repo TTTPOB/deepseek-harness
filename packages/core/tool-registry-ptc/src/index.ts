@@ -13,8 +13,6 @@ import { Config } from './config.ts'
 import { PtcCalls } from './ptc-calls.ts'
 import { CodeResetFailedError } from './errors.ts'
 
-const PTC_ONLY_INSTRUCTION = `\`${RUN_CODE_NAME}\` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.`
-
 const offersBinding = Symbol('PTC SDK binding lookup')
 interface ProgramTool extends ToolDefinition {
   [offersBinding]?: (definition: ToolDefinition, agent: Agent) => boolean
@@ -30,20 +28,19 @@ export interface PtcToolRegistryOptions {
   readonly runtime?: PtcRuntime
   /** The entry's `host`; omitted declares none, so the entry runs only on this host. */
   readonly host?: ToolHostMode
-  /** Program call limits; omitted fields use {@link PtcToolRegistry.Config} defaults. */
+  /** Program call limits and direct-call exceptions; omitted fields use {@link PtcToolRegistry.Config} defaults. */
   readonly config?: Partial<Config>
 }
 
 /**
- * Registry with one directly callable program entry. Its registrations and
- * included entries are bindings that programs call through the shared
- * invocation pipeline; they are not entries, so a model-direct call to a
- * binding fails as `UNKNOWN_TOOL`.
+ * Programs call registrations and included entries through the shared pipeline.
+ * Only the program entry and explicitly selected visible bindings accept direct calls.
  */
 export class PtcToolRegistry implements ToolRegistry {
   /** Program call allowance and concurrency, shared by root and included registries. */
   static readonly Config = Config
 
+  private readonly nativeNames: ReadonlySet<string>
   private readonly bindingEntries: ToolEntries
   private readonly stepBindings = new WeakMap<ToolStep, ReadonlyMap<string, ToolDefinition>>()
   private readonly pipeline: ToolExecutionPipeline
@@ -64,6 +61,7 @@ export class PtcToolRegistry implements ToolRegistry {
     const config = Config(options.config ?? {})
     const name = options.name
     this.bindingEntries = new ToolEntries(`PTC registry "${name}"`)
+    this.nativeNames = new Set(config.ptcNativeTools.filter(tool => tool !== name))
     this.calls = new PtcCalls(ctx)
     this.pipeline = new ToolExecutionPipeline(ctx, {
       get: (called, scope, toolStep) => this.binding(called, scope, toolStep),
@@ -100,12 +98,26 @@ export class PtcToolRegistry implements ToolRegistry {
     return this.bindingEntries.include(registry)
   }
 
-  get(name: string): ToolDefinition | undefined {
-    return name === this.entry.name ? this.entry : undefined
+  get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
+    if (name === this.entry.name) return this.entry
+    return this.nativeNames.has(name) ? this.bindingEntries.get(name, scope) : undefined
   }
 
-  getAll(): readonly ToolDefinition[] {
-    return [this.entry]
+  getAll(scope?: ScopeKey): readonly ToolDefinition[] {
+    if (this.nativeNames.size === 0) return [this.entry]
+    return [this.entry, ...this.bindingEntries.getAll(scope).filter(tool => this.nativeNames.has(tool.name))]
+  }
+
+  /**
+   * Describe the direct calls the step declares, including host-projected names.
+   * @param toolStep - step declaring this registry's program entry.
+   * @returns the model's direct-call rule for the step.
+   */
+  directCallInstruction(toolStep: ToolStep): string {
+    const entries = toolStep.declarations
+    const names = entries.map(tool => '`' + tool.name + '`').join(', ')
+    return names + (entries.length === 1 ? ' is the only tool' : ' are the only tools')
+      + ' you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.'
   }
 
   /**
@@ -182,7 +194,7 @@ export class PtcToolRegistry implements ToolRegistry {
         name: 'tools:ptc-only',
         order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
         interpolate: false,
-        text: ({ toolStep }) => registry.declaredBy(toolStep) ? PTC_ONLY_INSTRUCTION : '',
+        text: ({ toolStep }) => toolStep !== undefined && registry.declaredBy(toolStep) ? registry.directCallInstruction(toolStep) : '',
       })
       yield ctx.systemPrompt.section({
         name: 'tools:sdk',
@@ -225,7 +237,7 @@ export const inject = ['tools', 'systemPrompt', 'ptcRuntime']
  * Select a PTC root with the `run_code` entry in the mounting scope.
  * Schema projection and execution reject unsupported runtime languages.
  * @param ctx - context owning the root selection and its lifetime.
- * @param config - timeout-based program call allowance and concurrency limits.
+ * @param config - program call limits and direct-call exceptions.
  */
 export function apply(ctx: Context, config: Config): void {
   // A program acts on the machine its run_code call runs on.

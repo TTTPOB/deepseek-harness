@@ -538,7 +538,7 @@ export class ToolExecutionPipeline {
     Object.freeze(exec)
     const { name: toolName, callId } = exec
     const reportFailure = (error: unknown): void => {
-      this.ctx.logger.warn(`tool "${toolName}" (${callId}): tools/result observer failed: ${errorMessage(error)}`)
+      this.ctx.logger.warn(`tool "${toolName}" (${callId}): tools/result observer failed: ${toolErrorMessage(error)}`)
     }
     const callbacks = this.ctx.events.dispatch('emit', [
       scopeTarget(this.tools, exec.agent), 'tools/result', exec, result,
@@ -740,7 +740,7 @@ export class ToolExecutionPipeline {
 
 /** Convert one projector exception into the canonical invalid-output failure. */
 function projectionError(toolName: string, projector: 'render' | 'presentationMeta', error: unknown): ToolOutputError {
-  return new ToolOutputError(toolName, [`output.${projector} failed: ${errorMessage(error)}`])
+  return new ToolOutputError(toolName, [`output.${projector} failed: ${toolErrorMessage(error)}`])
 }
 
 /** Snapshot one projector result before later durable-result materialization. */
@@ -765,7 +765,7 @@ function snapshotToolValue(toolName: string, candidate: unknown): JsonValue {
     return detached as JsonValue
   } catch (error: unknown) {
     if (error instanceof ToolOutputError) throw error
-    throw new ToolOutputError(toolName, [`value snapshot failed: ${errorMessage(error)}`])
+    throw new ToolOutputError(toolName, [`value snapshot failed: ${toolErrorMessage(error)}`])
   }
 }
 
@@ -837,8 +837,32 @@ function createExecutionToken(): ToolExecutionToken {
   return Symbol('dsh.tool.execution') as ToolExecutionToken
 }
 
+/** UTF-16 length of the complete JSON preview, including the truncation marker. */
+const TOOL_ERROR_JSON_PREVIEW_LIMIT = 1_024
+
+/** Keep ordinary messages intact and bound structured tool failures before logging or projecting them. */
+function toolErrorMessage(error: unknown): string {
+  try {
+    if (typeof error !== 'object' || error === null || error instanceof Error) return errorMessage(error)
+    if ('message' in error && typeof error.message === 'string') return error.message
+    let json: string | undefined
+    try {
+      json = JSON.stringify(error)
+    } catch (_serializationError) {
+      // Cycles, BigInt, and throwing JSON hooks can still permit string coercion.
+    }
+    if (json === undefined) return String(error)
+    if (json.length <= TOOL_ERROR_JSON_PREVIEW_LIMIT) return json
+    const marker = '… [truncated]'
+    const prefix = json.slice(0, TOOL_ERROR_JSON_PREVIEW_LIMIT - marker.length).replace(/[\uD800-\uDBFF]$/u, '')
+    return prefix + marker
+  } catch {
+    return '<unprintable thrown value>'
+  }
+}
+
 function toolErrorResult(error: unknown, info = errorInfo(error)): ToolExecutionResult {
-  const message = errorMessage(error)
+  const message = toolErrorMessage(error)
   return {
     content: [{ type: 'text', text: `Error: ${message}` }],
     isError: true,

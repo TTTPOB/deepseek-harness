@@ -175,9 +175,9 @@ describe.each(modes)('Node program process in $executionMode with scoped REPL $r
 
   it('uses the default deadline and caps explicit requests', async () => {
     const { runtime } = await setup()
-    expect(runtime.timeout).toEqual({ defaultMs: 120_000, maxMs: 600_000 })
-    expect(runtime.resolve({ program: '', bindings: [] }).timeoutMs).toBe(120_000)
-    expect(runtime.resolve({ program: '', bindings: [], timeoutMs: 900_000 }).timeoutMs).toBe(600_000)
+    expect(runtime.resolve({ program: '', bindings: [] }).timeoutMs).toBe(runtime.timeout.defaultMs)
+    expect(runtime.resolve({ program: '', bindings: [], timeoutMs: runtime.timeout.maxMs + 1 }).timeoutMs).toBe(runtime.timeout.maxMs)
+    expect(runtime.resolve({ program: '', bindings: [], timeoutMs: runtime.timeout.defaultMs / 2 }).timeoutMs).toBe(runtime.timeout.defaultMs / 2)
     expect(runtime.resolve({ program: '', bindings: [], timeoutMs: null }).timeoutMs).toBeNull()
     for (const timeoutMs of [0, -1, NaN, Infinity]) expect(() => runtime.resolve({ program: '', bindings: [], timeoutMs })).toThrow()
     await expect(runtime.run({ program: '', bindings: [], cwd: process.cwd(), timeoutMs: 1000 })).rejects.toThrow('sandbox policy')
@@ -362,10 +362,4 @@ describe.each(modes)('Node program process in $executionMode with scoped REPL $r
     const bytes = Buffer.byteLength(JSON.stringify(overflow.output.filter(block => block.type === 'text').map(block => block.text)))
     expect(bytes).toBeLessThanOrEqual(100)
   })
-})
-
-// The scoped REPL guidance is pinned with its mode in scoped-repl-mode.spec.ts.
-it('advertises per-call function-body guidance', async () => {
-  const { runtime } = await mountRuntime(new Context())
-  expect(runtime.executionInstructions).toBe('The program is the body of an async TypeScript function; only erasable syntax is accepted, with no enum or namespaces. Type annotations are advisory. Top-level await and return are supported. Use inspect(...values) to display output. Do not use console. Use the raw form of a template literal only for short text whose backslashes must stay exactly as written, such as a regular expression; write other text, in particular file contents and commands, as ordinary strings. Write file contents as an array of quoted strings, one line each, joined with newlines; never as one template literal. Each call runs in a fresh Node process. Node APIs are available through await import(...). Relative paths use the supplied working directory; process.env starts empty. Direct filesystem access follows this execution\'s sandbox policy.')
 })

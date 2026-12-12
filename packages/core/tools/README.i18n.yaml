@@ -21,11 +21,11 @@
   en: f2971fdb57873793
   zh: 051c2ee5f5d60f38
 /deepseek-ai-dsh-tools/use-this-package/compose-registries:
-  en: 93bed3796db1bc06
-  zh: 9c5959d5422963b0
+  en: 4ee31d0c372d80c8
+  zh: 1932c74b02f5696d
 /deepseek-ai-dsh-tools/use-this-package/offer-tools-to-individual-agents:
-  en: 01c0298c034009a5
-  zh: 106c1d20d4312177
+  en: 9c05fbb80cb9ef7d
+  zh: 06057c2fc7322c00
 /deepseek-ai-dsh-tools/use-this-package/restrict-tools-per-agent:
   en: 90fbb9e40d131f3f
   zh: ea492758b97874b5
@@ -78,8 +78,8 @@
   en: a8503137ad03720c
   zh: 611a2dadf7c0c706
 /deepseek-ai-dsh-tools/model-experience/tool-call-history-and-results/what-the-model-sees:
-  en: 7c568da5a45e99ab
-  zh: 7e78f04448fc5450
+  en: 5932534873ef15c0
+  zh: 969709bc3e5ae14b
 /deepseek-ai-dsh-tools/model-experience/tool-call-history-and-results/token-effect:
   en: 8fe3f024f364ed9f
   zh: 89c1d5d24c5f950b
