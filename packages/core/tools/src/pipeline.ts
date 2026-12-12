@@ -207,11 +207,7 @@ export class ToolExecutionPipeline {
     const capturedProjector = visible?.projectContent?.bind(visible)
     let args: { readonly value: unknown } | { readonly error: unknown }
     try {
-      const detached = snapshotJsonValue(exec.arguments)
-      if (detached === undefined) {
-        throw new TypeError('tool execution arguments must be losslessly JSON-serializable')
-      }
-      args = { value: deepFreeze(detached) }
+      args = { value: snapshotArguments(exec.arguments) }
     } catch (error: unknown) {
       args = { error }
     }
@@ -375,7 +371,7 @@ export class ToolExecutionPipeline {
    * `ABORTED` identity, whichever operation inside the body aborted; a
    * thrown `HarnessError` and any other failure stay unchanged.
    */
-  private async dispatchToolBody(exec: MutableToolRunContext): Promise<ToolExecutionResult> {
+  private async dispatchToolBody(exec: MutableToolRunContext, bodyArguments: unknown): Promise<ToolExecutionResult> {
     const state = this.cancellationStates.get(exec)
     /* v8 ignore next -- only registry-minted executions reach the staged scheduler methods */
     if (state === undefined) throw new Error('tool registry scheduler invariant violated: missing cancellation state')
@@ -391,7 +387,7 @@ export class ToolExecutionPipeline {
     try {
       const tool = this.capturedDefinition(exec)
       state.bodyInvoked = true
-      const returned = await tool.execute(exec.arguments, exec)
+      const returned = await tool.execute(bodyArguments, exec)
       const result = this.createSuccessResult(exec, tool, returned)
       return isAborted(signal)
         ? toolAbortedResult(result)
@@ -422,9 +418,21 @@ export class ToolExecutionPipeline {
     try {
       const mutableExec = exec as MutableToolRunContext
       const carrier = scopeTarget(this.tools, exec.agent)
+      let bodyArguments = exec.arguments
+      const dispatch = Object.assign(mutableExec, {
+        async withBodyArguments(args: unknown, next: () => Promise<ToolExecutionResult>) {
+          const previous = bodyArguments
+          bodyArguments = snapshotArguments(args)
+          try {
+            return await next()
+          } finally {
+            bodyArguments = previous
+          }
+        },
+      })
       const result = await this.ctx.waterfall(
-        carrier, 'tools/execute', mutableExec,
-        () => this.dispatchToolBody(mutableExec),
+        carrier, 'tools/execute', dispatch,
+        () => this.dispatchToolBody(mutableExec, bodyArguments),
       )
       const normalized = this.normalizeDispatchResult(exec, result)
       const deferredContexts = this.deferredContexts.get(exec)
@@ -447,6 +455,8 @@ export class ToolExecutionPipeline {
       }
     } catch (error: unknown) {
       return { kind: 'final-result', result: this.wrapperFailureResult(exec, error) }
+    } finally {
+      Reflect.deleteProperty(exec, 'withBodyArguments')
     }
   }
 
@@ -755,6 +765,13 @@ function snapshotProjection<T>(toolName: string, projector: 'render' | 'presenta
     if (error instanceof ToolOutputError) throw error
     throw projectionError(toolName, projector, error)
   }
+}
+
+/** Detach dispatch input from the producer before policy or the tool body observes it. */
+function snapshotArguments(args: unknown): unknown {
+  const detached = snapshotJsonValue(args)
+  if (detached === undefined) throw new TypeError('tool execution arguments must be losslessly JSON-serializable')
+  return deepFreeze(detached)
 }
 
 /** Snapshot one body or policy value into the canonical invalid-output failure class. */

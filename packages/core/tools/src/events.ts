@@ -18,8 +18,9 @@ declare module '@deepseek-ai/cordis' {
     'tools/pre-execute'(this: Scoped<ToolsService>, exec: ToolExecution, next: () => Promise<PreToolDecision>): Promise<PreToolDecision>
     /**
      * Around-dispatch waterfall for timeout, retry, or metrics. `next()` returns
-     * a normalized result; wrappers may change only `exec.signal`, while call
-     * identity remains immutable. The registry re-fuses the original caller
+     * a normalized result. Wrappers may replace the signal and delegate with
+     * private body arguments via `exec.withBodyArguments(args, next)`. Call identity
+     * and `exec.arguments` stay immutable. The registry re-fuses the original caller
      * signal before the body, so replacement cannot detach caller cancellation;
      * wrappers must still restore their signal and reach quiescence.
      * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent's calls.

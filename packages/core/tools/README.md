@@ -96,6 +96,8 @@ A provider whose tool depends on Agent state includes an `AgentToolRegistry` (ex
 
 `ctx.tools.guard(guard)` registers a monotonic synchronous guard after the extensible `tools/pre-execute` waterfall: a returned reason denies the call, and no later listener can turn that denial back into permission. The pipeline's events give plugins more control — `tools/pre-execute` decides allow/deny/ask, `tools/execute` wraps dispatch for timeout or retry, `tools/post-execute` inspects or replaces the result, and `tools/result` observes the frozen final outcome.
 
+A `tools/execute` wrapper can call `exec.withBodyArguments(args, next)` to supply a frozen argument copy to the body without changing `exec.arguments`. The registry checks the same live entry and step as for an ordinary call. Wrappers, output renderers and call logs still see the original arguments. The wrapper remains responsible for filtering sensitive values echoed in results.
+
 A tool’s `projectContent` installs execution-prepared content before post-execute policies. Policies may still replace or block it; `finalizeContent` remains the final content transform after those policies.
 
 ### Run tools on execution hosts

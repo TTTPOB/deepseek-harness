@@ -97,6 +97,8 @@ ctx.tools.register(defineTool({
 
 `ctx.tools.guard(guard)` 在可扩展的 `tools/pre-execute` waterfall（瀑布式事件）之后注册单调同步守卫：返回的理由会拒绝调用，后续监听器无法把该拒绝重新变为允许。流水线事件给插件更多控制——`tools/pre-execute` 决定允许／拒绝／询问，`tools/execute` 为超时或重试包装分发，`tools/post-execute` 检查或替换结果，`tools/result` 观测冻结的最终结果。
 
+在 `tools/execute` 中，包装器可调用 `exec.withBodyArguments(args, next)`，把冻结后的参数副本交给工具体，不改变 `exec.arguments`。注册表和普通调用一样核查当前入口及步骤。其他包装器、输出渲染器和调用日志仍看到原始参数。结果中回显的敏感值仍需由包装器负责过滤。
+
 工具的 `projectContent` 在执行后策略之前安装执行期间准备的图文内容。策略仍可替换或阻止这些内容；`finalizeContent` 保留为策略之后的最终内容处理。
 
 ### 在执行主机上运行工具

@@ -337,6 +337,15 @@ export interface ToolExecution extends ToolExecutionInput {
 export interface ToolDispatchExecution extends Omit<ToolExecution, 'signal'> {
   /** Cancellation signal visible to the next wrapper or tool body. */
   signal: AbortSignal
+  /**
+   * Delegate with a private argument snapshot for the tool body only. The owning
+   * registry still checks the captured definition immediately before invocation.
+   * Policy, wrappers, output renderers and logs retain the original arguments.
+   * @param args - lossless JSON arguments, snapshotted before delegation.
+   * @param next - the wrapper's continuation; nested replacements restore on return.
+   * @returns the delegated dispatch result.
+   */
+  withBodyArguments(args: unknown, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult>
 }
 
 /**

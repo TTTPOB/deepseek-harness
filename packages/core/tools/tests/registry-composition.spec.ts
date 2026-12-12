@@ -528,8 +528,33 @@ describe('dispatch', () => {
     ]])
   })
 
-  it('runs exactly the definition prepare captured', async () => {
+  it('passes a detached argument snapshot only to the body and keeps the original for observers', async () => {
     const ctx = await mount()
+    const views: unknown[] = []
+    const replacement = { value: 'private' }
+    ctx.tools.register({
+      ...tool('substitute'),
+      async execute(args, exec) {
+        views.push(exec.arguments)
+        expect(Object.isFrozen(args)).toBe(true)
+        expect(args).toEqual({ value: 'private' })
+        return 'accepted'
+      },
+      output: { schema: { type: 'string' }, render(args) { views.push(args); return [{ type: 'text', text: 'rendered' }] } },
+    })
+    ctx.on('tools/execute', (exec, next) => exec.withBodyArguments(replacement, next))
+    ctx.on('tools/execute', async (exec, next) => {
+      replacement.value = 'changed'
+      views.push(exec.arguments)
+      return next()
+    })
+    ctx.on('tools/result', exec => { views.push(exec.arguments) })
+    expect(text(await call(ctx, 'substitute'))).toBe('rendered')
+    expect(views).toEqual([{}, {}, {}, {}])
+  })
+
+  it('runs exactly the definition prepare captured', async () => {    const ctx = await mount()
+    ctx.on('tools/execute', (exec, next) => exec.withBodyArguments({ value: 'private' }, next))
     const { scope, agent } = await agentScope(ctx, 'a')
     let remove = scope.ctx.tools.register(tool('swap', 'old'))
     let replaced = false
