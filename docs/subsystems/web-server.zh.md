@@ -50,7 +50,7 @@ interface WebResourceRoute {
 
 所有 `webserver/*` 事件均以对应的 WebServer 为分发 subject，包括 `index-inject` 与 `entry-url`。普通监听器匹配发起者的 `webServer` isolation；显式 `{ global: true }` 监听器跳过该过滤。作为事件数据传入的 Peer 不决定监听器选择。自定义载体和应用发起者必须提供 WebServer subject。
 
-匹配顺序为精确、最长前缀、唯一 owner 的回退；upgrade 精确匹配。匹配后，`auth` 直接或通过同步请求选择器解析为 `anonymous`、`required`（默认）或 `deny`。`deny` 不触发准入事件，直接返回403。其余策略触发同步 `webserver/authorize` 并采用首个决策；无人决策时匿名放行，认证返回503。Connection 对两者均检查来源，仅对认证路由调用 ConnectionAuthentication。因此匿名资源免凭据，但不能免除活动 Connection 的来源策略。
+匹配顺序为精确、最长前缀、唯一 owner 的回退；upgrade 精确匹配。匹配后，`auth` 直接或通过同步请求选择器解析为 `anonymous`、`required`（默认）或 `deny`。`deny` 不触发准入事件，直接返回403。对于其余策略，服务器等待已注册的网络验证器完成，再触发同步 `webserver/authorize` 并采用首个决策。`WebAdmission` 拒绝结果携带状态码 401、403 或 503，还可将 `challenge` 标为 `cloudflare-access`。无人决策时匿名放行，认证返回503。Connection 对两者均检查来源，仅对认证路由调用 ConnectionAuthentication。因此匿名资源免凭据，但不能免除活动 Connection 的来源策略。
 
 handler 通过末尾参数取得准入 Peer，resource 使用已有 `resource(request, peer?)` 参数。认证路由必须取得存活 Peer，匿名路由可省略。准入后 resource 只接受 GET/HEAD。可信 `readResource(request, peer)` 遵循同样的匹配顺序且仅访问 resource，跳过来源与凭据检查，但解析出的 `deny` 仍返回403。[前端回退](../../packages/host/frontend-static/README.zh.md)选择 index 认证访问与静态资源匿名访问，再为传入 Peer 渲染 index 启动数据。
 
@@ -179,9 +179,10 @@ register(provider: AuthenticationProvider): () => Promise<void>
 /**
  * Verify credentials without applying an HTTP response or source policy.
  * @param request - current carrier headers and cancellation facts.
+ * @param ingress - verified browser identity when no provider claims this request.
  * @returns the first live Peer, 401 if no provider accepts, or 503 when verification failed without success.
  */
-authenticate(request: ConnectionTrustRequest): PeerAdmission
+authenticate(request: ConnectionTrustRequest, ingress?: PeerScope): PeerAdmission
 ```
 
 Types: [AuthenticationProvider](../../packages/client/connection/README.zh.md#browser-authentication-and-request-trust)
@@ -482,6 +483,13 @@ async readResource(request: Request, peer: PeerScope): Promise<Response>
  * @returns the disposer removing the transform.
  */
 tapIndex(transform: (html: string) => string): () => void
+
+/**
+ * Prepare network credentials before synchronous authorization, excluding denied routes and internal reads.
+ * @param prepare - verifier retaining its result for this request only.
+ * @returns disposer removing the network verifier.
+ */
+registerIngress(prepare: (request: WebAuthRequest, policy: WebAuthPolicy) => Promise<void>): () => void
 
 /**
  * Run an index.html body through the registered taps in registration order

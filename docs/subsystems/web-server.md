@@ -50,7 +50,7 @@ interface WebResourceRoute {
 
 All `webserver/*` events use the corresponding WebServer as their dispatch subject, including `index-inject` and `entry-url`. Ordinary listeners match the emitter's `webServer` isolation; explicit `{ global: true }` listeners bypass that filter. Passing a Peer as event data does not select listeners. Custom carriers and application emitters must supply the WebServer subject.
 
-Match order is exact, longest prefix, then the single-owner fallback; upgrades match exact paths. After matching, `auth` resolves to `anonymous`, `required` (default), or `deny`, either directly or through a synchronous request selector. `deny` returns 403 without an authorization event. Other policies emit synchronous `webserver/authorize`; the first decision wins. Without a decision, `anonymous` allows and `required` returns 503. Connection checks sources for both and calls ConnectionAuthentication only for authenticated routes. Anonymous assets are therefore credential-free, not exempt from active Connection source policy.
+Match order is exact, longest prefix, then the single-owner fallback; upgrades match exact paths. After matching, `auth` resolves to `anonymous`, `required` (default), or `deny`, either directly or through a synchronous request selector. `deny` returns 403 without an authorization event. For other policies the server awaits registered network verifiers before emitting synchronous `webserver/authorize`; the first decision wins. A `WebAdmission` denial carries status 401, 403, or 503 and may identify the challenge as `cloudflare-access`. Without a decision, `anonymous` allows and `required` returns 503. Connection checks sources for both and calls ConnectionAuthentication only for authenticated routes. Anonymous assets are therefore credential-free, not exempt from active Connection source policy.
 
 Handlers receive the admitted Peer as their trailing parameter; resources receive it through the existing `resource(request, peer?)` argument. Authenticated routes require a live Peer; anonymous routes may omit it. After admission, resources accept only GET/HEAD. Trusted `readResource(request, peer)` follows the same match order and reaches only resources, bypassing source and credential checks but still returning 403 for a resolved `deny`. The [frontend fallback](../../packages/host/frontend-static/README.md) selects authenticated index access and anonymous static assets, then renders index startup data for the supplied Peer.
 
@@ -179,9 +179,10 @@ register(provider: AuthenticationProvider): () => Promise<void>
 /**
  * Verify credentials without applying an HTTP response or source policy.
  * @param request - current carrier headers and cancellation facts.
+ * @param ingress - verified browser identity when no provider claims this request.
  * @returns the first live Peer, 401 if no provider accepts, or 503 when verification failed without success.
  */
-authenticate(request: ConnectionTrustRequest): PeerAdmission
+authenticate(request: ConnectionTrustRequest, ingress?: PeerScope): PeerAdmission
 ```
 
 Types: [AuthenticationProvider](../../packages/client/connection/README.md#browser-authentication-and-request-trust)
@@ -482,6 +483,13 @@ async readResource(request: Request, peer: PeerScope): Promise<Response>
  * @returns the disposer removing the transform.
  */
 tapIndex(transform: (html: string) => string): () => void
+
+/**
+ * Prepare network credentials before synchronous authorization, excluding denied routes and internal reads.
+ * @param prepare - verifier retaining its result for this request only.
+ * @returns disposer removing the network verifier.
+ */
+registerIngress(prepare: (request: WebAuthRequest, policy: WebAuthPolicy) => Promise<void>): () => void
 
 /**
  * Run an index.html body through the registered taps in registration order

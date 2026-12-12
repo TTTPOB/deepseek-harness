@@ -455,6 +455,8 @@ interface SurfaceFoldResult {
 }
 ```
 
+`SurfaceFoldAccumulator` from `@deepseek-ai/dsh-session-store` incrementally folds a contiguous immutable event prefix starting at sequence zero. Appends reuse that state; replacing the prefix requires a new fold.
+
 ## `Session` public API
 
 ### `SessionEventInput` — one proposed event
@@ -1196,7 +1198,7 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * Search visible Session content without resuming an Agent. A non-owner
  * receives only the hits whose Session `allows()` admits; `hasMore`
  * describes the bounded result before that filtering.
- * @param request - literal message-content query.
+ * @param request - full-text message-content query.
  * @param signal - cancellation for list and search reads.
  * @returns authorized bounded Session search results.
  */

@@ -295,6 +295,8 @@ interface JobView {
   readonly owner?: SessionId
   /** Producer-owned cap for complete model-facing notices and reads, in UTF-8 bytes. */
   readonly outputLimitBytes?: number
+  /** False when the owner was interrupted and this job must not wake it on settlement. */
+  readonly notifyOwner?: false
   /** Current lifecycle state. */
   readonly status: JobStatus
   /** The producer's live progress line (`3/10`, the current phase); cleared at settlement. */
@@ -522,9 +524,11 @@ abstract readAt(id: JobId, from: number, caller?: SessionId): JobOutputRead
  * @param id - job to cancel.
  * @param caller - killing session checked against the owner.
  * @param reason - cancellation reason forwarded verbatim to the producer.
+ * @param options - suppress the completion notice when stopping the owner's work. The job still settles
+ *   and releases waiters. Suppression stays with that job even if the owner starts another Turn.
  * @returns `requested` for live work, otherwise `already-finished`.
  */
-abstract kill(id: JobId, caller?: SessionId, reason?: string): 'requested' | 'already-finished'
+abstract kill(id: JobId, caller?: SessionId, reason?: string, options?: { notifyOwner: false }): 'requested' | 'already-finished'
 
 /**
  * Wait for settlement or timeout without cancelling the job. Caller abort

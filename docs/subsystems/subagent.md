@@ -8,7 +8,7 @@ The unified activation API manages local conversations and external executions. 
 
 Every backend uses startActivation. Capability flags validate request options; the `continuable` declaration selects local Agent creation, while `start` selects one external execution. The model-facing tool uses parent delivery. Workflow and code mode consumers can await caller results without injecting another parent message. Historical children with unavailable descriptors remain discoverable as `mode: 'unknown'` without granting continuation capabilities; the [package README](../../packages/subagent/subagent/README.md) defines catalog persistence.
 
-Optional Host-chosen `cwd` selects the child's initial directory; a relative path resolves against the parent's current directory. Omitting it captures that directory at admission. The model-facing delegation tools pass no directory. Local child Sessions retain the parent's original project, and cold resume retains their logged directory state.
+An optional `cwd` resolves against the parent's current directory and defaults to it. A local child uses that directory as its workspace-write root. Its permission preset cannot widen the parent's sandbox mode. A child in the same workspace inherits the parent's retained preset revision; a child in another workspace mounts the current revision of that preset ID there.
 
 ```ts type-equiv
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
@@ -43,6 +43,8 @@ interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 's
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
   readonly label: string
+  /** Configured permission preset for a local child; only its sandbox mode applies, within the parent's effective mode. */
+  readonly permissionPreset?: string
   /**
    * Requested name, unique among the parent's children: 1–32 lower-case
    * letters, digits, or hyphens starting with a letter, other than `lead`.
@@ -86,10 +88,14 @@ interface SubagentActivation {
  * shares these task options and defines its own label and cancellation policy.
  */
 interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory, relative to the parent's current directory (the default).
+   * For in-process children this becomes their workspace-write root. If both modes are
+   * workspace-write, the directory must resolve inside a parent writable root.
+   */
   readonly cwd?: string
   /**
-   * Independent preset id; omission joins the parent's current generation.
+   * Independent preset id; omission inherits the parent preset, mounted in the child's workspace.
    * Requires a provider with `capabilities.agentPreset` that does not inherit
    * parent context.
    */
@@ -254,6 +260,7 @@ SubagentResult is available to program consumers. The activation registry retain
  */
 interface SubagentResult {
   /**
+   * A local Turn ending with active jobs discards its intermediate output.
    * The child's final assistant output is the content of its last non-empty
    * assistant message. Empty-content messages, including usage-only messages,
    * are skipped. Without a non-empty message, the output is its accumulated

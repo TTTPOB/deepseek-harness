@@ -455,6 +455,8 @@ interface SurfaceFoldResult {
 }
 ```
 
+`@deepseek-ai/dsh-session-store` 的 `SurfaceFoldAccumulator` 从序号 0 开始增量折叠连续的不可变事件前缀。追加事件时可以复用已有状态；替换前缀后需重新折叠。
+
 ## `Session` 公共 API
 
 ### `SessionEventInput`：一个候选事件
@@ -1196,7 +1198,7 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * Search visible Session content without resuming an Agent. A non-owner
  * receives only the hits whose Session `allows()` admits; `hasMore`
  * describes the bounded result before that filtering.
- * @param request - literal message-content query.
+ * @param request - full-text message-content query.
  * @param signal - cancellation for list and search reads.
  * @returns authorized bounded Session search results.
  */

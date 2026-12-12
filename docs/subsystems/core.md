@@ -47,6 +47,8 @@ interface AgentHandle {
 
 `CreateAgentOptions` carries the shared identity and everything a fresh agent needs before publication: session metadata (`meta` — validated `cwd`, fork lineage, the `isSeeded` marker, origin classification, delegation depth, and `agentPreset`), the exact fork cut in sibling field `inheritedEventCount`, an optional `seed` history and, for a fork, the `parentSource` it shares the first `endSeq` seed events with, per-agent `AgentOptions`, a creation-only cancellation `signal`, and `setup`. `ResumeAgentOptions` is the persisted-identity counterpart: `resumeSessionId`, `agentOptions`, `signal`, and `setup`. The `setup` callback (`AgentSetup`) receives `(agentCtx, agent)` after Session store entry and completed `session/created`, before Agent registration: the context owns scoped registrations, while the explicit Agent supplies the exact child Session without a reverse property on the Context. Everything registered through `agentCtx` exists before `agent/created` and the first prompt assembly. Setup may return a synchronous commit invoked immediately before publication; a setup rejection, commit throw, or owner disposal unwinds the transaction, removes the Session, and preserves restored pending input and already stored events.
 
+`registerSetup` runs contributions in registration order before the caller's `AgentSetup` on create, resume and construction from Session data. `PresetPlacement` transfers a workspace scope key, context and lease release method to the preset registry. Agent scope disposal releases the preset reference before the workspace lease.
+
 `AgentFactory` is the creation interface behind the registry: the loop registers a plain factory via `ctx.agents.setFactory()` whose methods delegate to its private creation paths, so consumers use `ctx.agents` without depending on the concrete loop package. The registry passes creation options and the caller Context to the factory; the caller Context owns the returned handle's lifetime. The only creation method on `AgentLoop`'s public service API is `create(id, options, meta)`, a convenience that delegates to `ctx.agents.create()`. The exact `create`/`resume` signatures and rollback contracts are in the [generated section](#ctxagents--agentregistry) below.
 
 ## The agent handle
@@ -569,11 +571,11 @@ Registry of YAML-declared presets and the revisions live Agents retain.
  */
 presetForSession(session: Session): string | null
 
-/** Register and eagerly load a definition; activation failure remains visible in the roster.
- * @param definition Parsed configuration supplied by the declaring plugin.
- * @returns Definition disposer after activation or its diagnostic settles; the declaring plugin owns it.
+/** Register a declaration; mount it on first Agent or cold inspection use.
+ * @param definition - preset identity, metadata and child plugin declarations.
+ * @returns an asynchronous disposer that unregisters the declaration and collects unused mounts.
  */
-async register(definition: PresetDefinition): Promise<() => Promise<void>>
+register(definition: PresetDefinition): Promise<() => Promise<void>>
 
 /** Inspect retained revisions, or the exact revision an Agent joined.
  * @param ctx - optional Agent context; omission includes all retained revisions.
@@ -581,10 +583,10 @@ async register(definition: PresetDefinition): Promise<() => Promise<void>>
  */
 inspectCompositions(ctx?: Context): AgentPresetInspection[]
 
-/** Read every declared preset, including activation failures.
+/** Read every declared preset, including malformed plugin lists.
  * @returns Display metadata and loading diagnostics.
  */
-async list(): Promise<AgentPreset[]>
+list(): Promise<AgentPreset[]>
 
 /** Read the selection roster.
  * @returns Current presets, each marked when it is the default.
@@ -593,16 +595,22 @@ async list(): Promise<AgentPreset[]>
 
 /** Resolve an identity without starting an Agent.
  * @param id Explicit preset or the current default.
- * @returns Current metadata, including failure when activation failed.
+ * @returns Current metadata, including errors in the declaration.
  * @throws RemoteError `agent-preset/no-default` when `id` is omitted and no default is configured.
  */
-async resolve(id?: string): Promise<AgentPreset>
+resolve(id?: string): Promise<AgentPreset>
 
 /** Read one declaration's child plugin list as YAML, for viewing only.
  * @param agentPreset Preset identity.
  * @returns The declared composition beside its published metadata.
  */
 @Remote('read') readDocument(agentPreset: string): Promise<AgentPresetDocument>
+
+/** Transfer a workspace lease into the Agent scope before caller setup.
+ * @param ctx - scoped Agent context that owns the transferred lease.
+ * @param placement - retained workspace placement to release with the Agent scope.
+ */
+place(ctx: Context, placement: PresetPlacement): void
 
 /** Bind an unpublished Agent to the current preset revision.
  * @param ctx Agent context from its setup callback.
@@ -611,12 +619,14 @@ async resolve(id?: string): Promise<AgentPreset>
  */
 async mount(ctx: Context, id?: string): Promise<AgentPreset>
 
-/** Join a child to the exact revision retained by its parent.
+/** Join a child to its parent's preset. A child placed in the parent's workspace joins the
+ * exact revision the parent retains; a child placed elsewhere mounts the same preset id in its
+ * own workspace, so it uses that workspace's composition.
  * @param ctx Child Agent context.
  * @param parent Parent Agent context.
- * @returns Inherited preset id, or undefined in a preset-free composition.
+ * @returns Inherited preset id, the pending mount for a child in another workspace, or undefined in a preset-free composition.
  */
-composeFrom(ctx: Context, parent: Context): string | undefined
+composeFrom(ctx: Context, parent: Context): string | Promise<string> | undefined
 
 /** Read the preset a live Agent uses.
  * @param ctx Agent context.
@@ -663,7 +673,7 @@ async recompose(ctx: Context, id: string): Promise<AgentPreset>
 async acquireScope(id?: string): Promise<{ key: ScopeKey } & AsyncDisposable>
 
 /** Read plugin rows without creating an Agent.
- * @returns Current declaration metadata and activation states.
+ * @returns Current declaration metadata and unevaluated plugin conditions.
  */
 compositionInventory(): Promise<AgentPresetComposition[]>
 ```
@@ -678,7 +688,7 @@ Source: [`packages/preset/agent-preset-registry/src/index.ts`](../../packages/pr
 
 Agent service (`ctx.agents`): tracks live agents and carries the initiating Agent through one process-local asynchronous driver chain. Agent *creation* is provided by whichever plugin implements the AgentFactory (`@deepseek-ai/dsh-agent-loop`), registered via setFactory.
 
-Initiator methods provide same-process causal attribution only. Ambient presence is neither liveness proof nor authorization; subjects and owners remain explicit, as does identity at worker, process, persistence, and wire boundaries. Returned Promise boundaries drain during teardown, except a nested lineage that starts an owning-fiber unload is excluded from its own drain.
+Initiator methods provide same-process causal attribution only. Ambient presence is neither liveness proof nor authorization; subjects and owners remain explicit, as does identity at worker, process, persistence, and wire boundaries. Returned Promise boundaries drain during teardown, except a nested lineage that starts an owning-fiber unload is excluded from its own drain. Inherited resources share a slot cleared when the operation settles, so they do not retain its Agent after completion.
 
 ```ts cordis-catalog
 /**
@@ -694,8 +704,9 @@ turnBoundaryOf(session: Session): TurnBoundaryProjection
  * that also supports agentless calls. When a parent creates a child, setup
  * reports the causal parent while the setup callback's Agent parameter
  * identifies the child.
- * @returns the inherited Agent, or `undefined` outside an initiator boundary
- *   and inside an explicit clearing boundary.
+ * @returns the inherited Agent while its operation is in flight, including
+ *   before registration; `undefined` outside a boundary, inside a clearing
+ *   boundary, or in inherited callbacks after the operation settles.
  * @throws when this service instance has been disposed.
  */
 currentInitiator(): Agent | undefined
@@ -717,6 +728,9 @@ requireInitiator(): Agent
  * lifetime.
  * A queue or wire receiver may establish this boundary only after validating
  * explicit identity and resolving the exact live Agent; this method does neither.
+ * Inherited callbacks lose attribution when the operation returns a non-Promise
+ * value, throws, or its returned Promise settles. A Promise whose species prevents settlement
+ * observation retains attribution and is excluded from teardown draining.
  * Detached work remains owned by the subsystem that starts it.
  * @param agent - initiating Agent to inherit; presence is neither liveness proof nor authorization.
  * @param operation - synchronous or asynchronous operation to invoke.
@@ -751,6 +765,13 @@ withoutInitiator<T>(operation: () => T): T
  *   yield it directly — exact identity nests the teardown in order.
  */
 setFactory(factory: AgentFactory): () => void
+
+/**
+ * Run setup before caller setup on create, resume and createFromData.
+ * @param setup - contribution composed into unpublished Agent setup.
+ * @returns disposer owned by the registering plugin fiber.
+ */
+registerSetup(setup: AgentSetup): () => Promise<void>
 
 /**
  * Create and publish a new agent through the registered factory.

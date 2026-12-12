@@ -257,13 +257,15 @@ interface ToolRestriction {
 
 ## 工具注册表、根注册表与模型步骤
 
+`PresentationFilter` 只控制模型看到的工具声明。返回 `false` 隐藏声明，返回 `true` 保留原样，返回 `eager` 去掉延迟加载标志。访问控制仍由工具限制和守卫负责。
+
 `ToolRegistry` 是一组可直接调用的条目。引入一个注册表会在每次查询时读取其条目，因此源注册表仍拥有其定义。注册表不负责执行批次；所有批次都由 `ctx.tools.execute()` 运行。
 
 ```ts type-equiv
 /**
  * A set of directly callable entries. Native registries expose their tools as
- * entries; a PTC registry exposes one program entry and calls its other tools
- * from programs. Registrations and inclusions return their exact disposers.
+ * entries; a PTC registry exposes a program entry and selected bindings.
+ * Registrations and inclusions return their exact disposers.
  * `ctx.tools.execute()` runs the entries of the selected root, so a registry
  * owns no batch execution of its entries.
  */
@@ -537,6 +539,15 @@ interface ToolExecution extends ToolExecutionInput {
 interface ToolDispatchExecution extends Omit<ToolExecution, 'signal'> {
   /** Cancellation signal visible to the next wrapper or tool body. */
   signal: AbortSignal
+  /**
+   * Delegate with a private argument snapshot for the tool body only. The owning
+   * registry still checks the captured definition immediately before invocation.
+   * Policy, wrappers, output renderers and logs retain the original arguments.
+   * @param args - lossless JSON arguments, snapshotted before delegation.
+   * @param next - the wrapper's continuation; nested replacements restore on return.
+   * @returns the delegated dispatch result.
+   */
+  withBodyArguments(args: unknown, next: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult>
 }
 ```
 
@@ -840,6 +851,15 @@ Source: [`packages/experimental/tool-exec-host/src/service.ts`](../../packages/e
 
 ```ts cordis-catalog
 /**
+ * Narrow the schemas shown to the model without changing known names, guidance,
+ * step declarations or execution permissions. All inherited filters must agree.
+ * Use restrictions or guards for access control.
+ * @param filter - return false to hide a schema, true to preserve it or 'eager' to omit deferLoading.
+ * @returns the disposer removing this filter.
+ */
+setPresentationFilter(filter: PresentationFilter): () => void
+
+/**
  * Register in the calling scope. The tool reaches the root the scope
  * selects and the roots its descendant scopes select: a native root offers
  * it as an entry, a PTC root binds it in programs. Nearer scopes shadow
@@ -880,7 +900,7 @@ restrict(filter: ToolRestriction): () => void
 
 /**
  * Resolve one entry of the root a scope selects: a native root resolves the
- * scope's registrations, a PTC root only its program entry.
+ * scope's registrations, a PTC root its program entry and any configured visible bindings.
  * @param name - entry name.
  * @param scope - the viewing scope (the agent); omitted reads the root the unscoped context selects.
  * @returns the root's entry, or undefined when the root has none with that name.
@@ -893,7 +913,7 @@ get(name: string, scope?: ScopeKey): ToolDefinition | undefined
 /**
  * List the entries of the root a scope selects, which its model steps
  * declare: a native root lists the scope's registrations after shadowing and
- * restrictions, a PTC root only its program entry.
+ * restrictions, a PTC root its program entry and any configured visible bindings.
  * @param scope - the viewing scope (the agent); omitted reads the root the unscoped context selects.
  * @returns the root's entries.
  * @throws ToolRegistryUnavailableError when the scope's selected root is missing or unloaded.
@@ -1016,13 +1036,14 @@ Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/even
 
 #### `tools/execute` — waterfall
 
-Around-dispatch waterfall for timeout, retry, or metrics. `next()` returns a normalized result; wrappers may change only `exec.signal`, while call identity remains immutable. The registry re-fuses the original caller signal before the body, so replacement cannot detach caller cancellation; wrappers must still restore their signal and reach quiescence. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent's calls.
+Around-dispatch waterfall for timeout, retry, or metrics. `next()` returns a normalized result. Wrappers may replace the signal and delegate with private body arguments via `exec.withBodyArguments(args, next)`. Call identity and `exec.arguments` stay immutable. The registry re-fuses the original caller signal before the body, so replacement cannot detach caller cancellation; wrappers must still restore their signal and reach quiescence. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent's calls.
 
 ```ts cordis-catalog
 /**
  * Around-dispatch waterfall for timeout, retry, or metrics. `next()` returns
- * a normalized result; wrappers may change only `exec.signal`, while call
- * identity remains immutable. The registry re-fuses the original caller
+ * a normalized result. Wrappers may replace the signal and delegate with
+ * private body arguments via `exec.withBodyArguments(args, next)`. Call identity
+ * and `exec.arguments` stay immutable. The registry re-fuses the original caller
  * signal before the body, so replacement cannot detach caller cancellation;
  * wrappers must still restore their signal and reach quiescence.
  * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent's calls.

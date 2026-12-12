@@ -59,6 +59,8 @@ interface SessionSurfaceSnapshot {
 
 `SessionTitleObservation` 将同样的原子观测规则应用于标题折叠，使执行授权检查的消费方能够验证提供标题的源 header。批量读取会按顺序为每个唯一请求 id 返回一个 `SessionTitleObservationResult`：操作失败只影响对应 id，而取消会拒绝整个操作。
 
+`SessionCaptureReader` 是同步借用的会话视图。调用方必须在回调返回前复制需要的数据，不得保留或修改视图。`SessionMetadataPageRequest` 按从新到旧的顺序遍历固定的元数据快照，续页沿用相同的过滤条件。`SessionEventPageRequest` 使用 `afterSeq` 排他下界按序读取原始事件；`SessionEventPage` 返回同次观测的会话头、事件、观测上界和可选的下一页游标。
+
 ```ts type-equiv
 /** Latest folded title bound to the same session-header observation. */
 interface SessionTitleObservation {
@@ -108,15 +110,16 @@ interface SessionEventRecord {
 
 ## 与提供方无关的过滤器和文档
 
-会话和事件过滤器数组内的各项按逻辑与（AND）组合；单个列表子句中的各值按逻辑或（OR）组合。范围包含两端。事件的 `text` 子句会对提取出的语义文本执行正则表达式扫描：搜索文本按字面量处理，按 Unicode 规则执行不区分大小写的匹配，并允许灵活匹配空白字符；该过程与全文搜索提供方无关。
+会话和事件过滤器数组内的各项按逻辑与（AND）组合；包含列表匹配其中任一值。`exclude-ids` 排除所有列出的会话 id，空排除列表不排除任何会话。范围包含两端。事件的 `text` 子句会对提取出的语义文本执行正则表达式扫描：搜索文本按字面量处理，按 Unicode 规则执行不区分大小写的匹配，并允许灵活匹配空白字符；该过程与全文搜索提供方无关。
 
 ```ts type-equiv
 /**
- * One logical-session predicate. A filter array is ANDed; `values` within a
- * clause are ORed.
+ * One logical-session predicate. Filters are ANDed. Inclusion lists match any
+ * supplied value; an exclusion list rejects every listed id and is a no-op when empty.
  */
 type SessionResultFilter =
   | { kind: 'id'; values: readonly SessionId[] }
+  | { kind: 'exclude-ids'; values: readonly SessionId[] }
   | { kind: 'cwd'; values: readonly (string | null)[] }
   | ({ kind: 'created-at' } & SessionResultRange)
   | { kind: 'parent'; values: readonly (SessionId | null)[] }
@@ -148,7 +151,7 @@ interface SessionEventSearchDocument extends SessionEventRecord {
 
 ## 全文搜索结果页
 
-整合后的 `ctx.sessionQuery` seam 提供两个全文搜索范围。`searchSessions()` 按匹配度最强的事件对语料库分组；`searchEvents()` 搜索单个会话。请求将不透明游标与规范化后的查询、元数据过滤器和结果数量上限绑定。提供方的元数据过滤器有意不包含事件文本扫描。
+`ctx.sessionQuery` 提供两种全文搜索方法。`searchSessions()` 按每个会话匹配度最高的事件对命中分组；`searchEvents()` 对同一语料库中的单条事件排序。两者都可指定会话过滤器。不透明游标绑定到规范化的查询、过滤器和结果数量上限。文本扫描不是全文搜索元数据过滤器。
 
 ```ts type-equiv
 /** Provider-owned opaque continuation token returned by session search. */
@@ -158,7 +161,7 @@ type SessionSearchCursor = Branded<'SessionSearchCursor'>
 ```ts type-equiv
 /** Cross-session full-text search request. */
 interface SessionSearchRequest {
-  /** Full-text query interpreted as data, never executable FTS syntax. */
+  /** Full-text query parsed by the provider; native FTS syntax is not accepted. */
   query: string
   /** Logical-session predicates applied before event ranking. */
   sessionFilters?: readonly SessionResultFilter[]
@@ -172,12 +175,12 @@ interface SessionSearchRequest {
 ```
 
 ```ts type-equiv
-/** Within-session full-text search request. */
+/** Full-text search request returning individual events. */
 interface SessionEventSearchRequest {
-  /** Session whose live-preferred logical log is searched. */
-  sessionId: SessionId
-  /** Full-text query interpreted as data, never executable FTS syntax. */
+  /** Full-text query parsed by the provider; native FTS syntax is not accepted. */
   query: string
+  /** Logical-session predicates applied before ranking; omit to search all sessions. */
+  sessionFilters?: readonly SessionResultFilter[]
   /** Event predicates applied before ranking. */
   filters?: readonly SessionEventMetadataFilter[]
   /** Maximum events in this page. */
@@ -197,14 +200,11 @@ interface SessionSearchPage<T> {
 }
 ```
 
-与跨会话分组 hit 不同，会话内搜索结果即使没有命中项，也必须公开搜索时观测到的目标 header。
+每条命中包括来自同一索引观察的会话头信息。不存在的 ID 不产生结果。
 
 ```ts type-equiv
-/** Event-search results bound to the indexed target-session observation. */
-interface SessionEventSearchPage extends SessionSearchPage<SessionEventSearchHit> {
-  /** Cloned target header from the same indexed generation as `items`. */
-  session: SessionHeader
-}
+/** A ranked page of matching events with their indexed session metadata. */
+type SessionEventSearchPage = SessionSearchPage<SessionEventSearchResult>
 ```
 
 ```ts type-equiv
@@ -212,6 +212,14 @@ interface SessionEventSearchPage extends SessionSearchPage<SessionEventSearchHit
 interface SessionEventSearchHit extends SessionEventRecord {
   /** Plain text excerpt selected around the match. */
   snippet: string
+}
+```
+
+```ts type-equiv
+/** One event result with its session header from the same indexed observation. */
+interface SessionEventSearchResult extends SessionEventSearchHit {
+  /** Indexed header of the session that contains the event. */
+  session: SessionHeader
 }
 ```
 
@@ -349,11 +357,13 @@ type SessionQueryErrorCode =
   | 'SESSION_QUERY_CORRUPT_SESSION'
   | 'SESSION_QUERY_EVENT_NOT_FOUND'
   | 'SESSION_QUERY_INDEX_FAILED'
+  | 'SESSION_QUERY_INDEX_WARMING'
   | 'SESSION_QUERY_INVALID_CONFIG'
   | 'SESSION_QUERY_INVALID_CURSOR'
   | 'SESSION_QUERY_INVALID_FILTER'
   | 'SESSION_QUERY_INVALID_LIMIT'
   | 'SESSION_QUERY_INVALID_QUERY'
+  | 'SESSION_QUERY_EXCLUSION_ONLY'
   | 'SESSION_QUERY_INVALID_LINEAGE'
   | 'SESSION_QUERY_INVALID_SURFACE'
   | 'SESSION_QUERY_INVALID_WINDOW'
@@ -378,7 +388,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 Unified live-preferred session query service.
 
-Exact reads, filters, and traces are backend-independent concrete behavior. A backend implements full-text observation, reconciliation, ranking, cursor generations, and query execution on the same `ctx.sessionQuery` service.
+Exact reads, filters, and traces are backend-independent concrete behavior. A backend implements full-text observation, reconciliation, ranking, and pagination on the same `ctx.sessionQuery` service.
 
 ```ts cordis-catalog
 /**
@@ -397,6 +407,21 @@ getListMetadata(session: Session): SessionListMetadata
 observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, ): Promise<SessionObservation>
 
 /**
+ * Sample the current live or unpublished prepared Session in one synchronous callback.
+ * Uses store message definitions, with no Agent activation or persistent writes.
+ * The runtime reader is the original full Session. Do not mutate it, yield, retain
+ * its observation, or return borrowed containers; return independently owned data.
+ * A cold observation excludes the end-seed marker added by preparation; Session seq includes it.
+ * The lease releases in finally on success or callback failure. Cold cancellation
+ * uses the observation error taxonomy; callback exceptions propagate unchanged.
+ * @param sessionId - logical Session identity; caller owns source authorization.
+ * @param capture - synchronous callback over the selected Session and its source observation.
+ * @param options - cancellation and projection selection; no preparation-mode override.
+ * @returns independently owned callback output after releasing the observation lease.
+ */
+captureSession<Value>( sessionId: SessionId, capture: (session: SessionCaptureReader, observation: SessionObservation) => Value & (Value extends PromiseLike<unknown> ? never : unknown), options: SessionObservationOptions = {}, ): Promise<Value>
+
+/**
  * Search the live-preferred logical corpus and group by session.
  * @param request - query text, metadata filters, page size, and cursor.
  * @param exec - optional cancellation control.
@@ -405,10 +430,10 @@ observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, )
 abstract searchSessions( request: SessionSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionSearchPage<SessionSearchHit>>
 
 /**
- * Search events within one live-preferred logical session.
- * @param request - target session, query text, filters, page size, and cursor.
+ * Search individual events in the live-preferred logical corpus.
+ * @param request - query text, session and event filters, page size, and cursor.
  * @param exec - optional cancellation control.
- * @returns matching event hits and their target header from one indexed generation.
+ * @returns ranked event hits, each with the header of its indexed session.
  */
 abstract searchEvents( request: SessionEventSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionEventSearchPage>
 
@@ -420,6 +445,22 @@ abstract searchEvents( request: SessionEventSearchRequest, exec?: SessionSearchE
 listSessions(signal?: AbortSignal): Promise<SessionRecord[]>
 
 /**
+ * Page newest-first metadata from an immutable snapshot; continuation never re-lists persistence.
+ * @param request - metadata filters, positive page size, and optional snapshot cursor.
+ * @param signal - cancellation for metadata observation and waiting.
+ * @returns detached records; expired, evicted, or unloaded snapshots reject with STALE_CURSOR.
+ */
+async pageSessions(request: SessionMetadataPageRequest, signal?: AbortSignal): Promise<SessionSearchPage<SessionRecord>>
+
+/**
+ * Project only one ascending raw-event page from one live or prepared observation.
+ * @param request - target, exclusive seq bound, optional types and text, and positive page size.
+ * @param signal - cancellation during cold resolution and page scanning.
+ * @returns page metadata, exact source header and observed upper seq, and optional continuation.
+ */
+async pageEvents(request: SessionEventPageRequest, signal?: AbortSignal): Promise<SessionEventPage>
+
+/**
  * Read and replay-validate one complete logical session log without making it live.
  * @param sessionId - live or persisted session id to read.
  * @returns cloned header and complete raw event log from one observation.
@@ -428,9 +469,9 @@ listSessions(signal?: AbortSignal): Promise<SessionRecord[]>
 async readSession(sessionId: SessionId): Promise<SessionLogSnapshot>
 
 /**
- * Filter the complete logical corpus with provider-independent predicates.
+ * Filter logical sessions; exact id clauses avoid a complete persistence listing.
  * @param filters - ANDed session metadata and availability clauses.
- * @param signal - optional cancellation for persistence listing.
+ * @param signal - optional cancellation for persistence observations.
  * @returns matching cloned records in deterministic newest-first order.
  */
 async filterSessions( filters: readonly SessionResultFilter[], signal?: AbortSignal, ): Promise<SessionRecord[]>
@@ -478,7 +519,7 @@ async listEvents(sessionId: SessionId): Promise<SessionEventRecord[]>
 async filterEvents( sessionId: SessionId, filters: readonly SessionEventResultFilter[], ): Promise<SessionEventSearchDocument[]>
 
 /**
- * Read one session's complete current model surface from one corpus observation.
+ * Read original current surface events from an exact cut, reusing owner-held analysis.
  * @param sessionId - live-preferred session id to read.
  * @returns cloned header, current surface, and the last sequence number included in the raw-log capture.
  * @throws when source resolution fails or the session surface is invalid.
@@ -495,7 +536,7 @@ async readSurface(sessionId: SessionId): Promise<SessionSurfaceSnapshot>
 async traceSession(sessionId: SessionId, signal?: AbortSignal): Promise<SessionLineageTrace>
 
 /**
- * Trace one event's direct positional replacements and cited source events.
+ * Trace direct replacements and citations at an exact cut, advancing only unseen events.
  * @param request - target session id and event seq.
  * @param signal - optional cancellation for persisted source resolution.
  * @returns source header, direct links, and the target's positional replacement chain.

@@ -8,7 +8,7 @@
 
 所有后端都使用 startActivation。能力标记校验请求选项；`continuable` 声明选择本地 Agent 创建，`start` 选择一次外部执行。面向模型的工具采用 parent 回传。Workflow 与 code mode 消费者可以等待 caller 结果，不额外向父代理注入消息。历史子会话的 descriptor 不可用时，以 `mode: 'unknown'` 保持可发现性，但不授予继续执行能力；[包 README](../../packages/subagent/subagent/README.zh.md) 定义目录持久化语义。
 
-由 Host 选定的可选 `cwd` 指定子级的初始目录；相对路径以父级的当前目录为基准解析。省略时，在准入阶段捕获该目录。面向模型的委派工具不传目录。本地子 Session 保留父级的原始项目，冷恢复保留其日志中的目录状态。
+可选的 `cwd` 相对于父级当前目录解析，省略时沿用该目录。本地子级用该目录作为工作区写入根目录，子级的权限预设不能扩大父级的沙箱权限。同一工作区的子级继承父级保留的预设版本；跨工作区时在子级工作区按同一预设 ID 挂载当前版本。
 
 ```ts type-equiv
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
@@ -43,6 +43,8 @@ interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 's
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
   readonly label: string
+  /** Configured permission preset for a local child; only its sandbox mode applies, within the parent's effective mode. */
+  readonly permissionPreset?: string
   /**
    * Requested name, unique among the parent's children: 1–32 lower-case
    * letters, digits, or hyphens starting with a letter, other than `lead`.
@@ -86,10 +88,14 @@ interface SubagentActivation {
  * shares these task options and defines its own label and cancellation policy.
  */
 interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory, relative to the parent's current directory (the default).
+   * For in-process children this becomes their workspace-write root. If both modes are
+   * workspace-write, the directory must resolve inside a parent writable root.
+   */
   readonly cwd?: string
   /**
-   * Independent preset id; omission joins the parent's current generation.
+   * Independent preset id; omission inherits the parent preset, mounted in the child's workspace.
    * Requires a provider with `capabilities.agentPreset` that does not inherit
    * parent context.
    */
@@ -254,6 +260,7 @@ SubagentResult 供程序消费方读取。activation 注册表保留外部后端
  */
 interface SubagentResult {
   /**
+   * A local Turn ending with active jobs discards its intermediate output.
    * The child's final assistant output is the content of its last non-empty
    * assistant message. Empty-content messages, including usage-only messages,
    * are skipped. Without a non-empty message, the output is its accumulated
