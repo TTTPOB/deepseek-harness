@@ -112,7 +112,7 @@ export function resolveChildAgentOptions(
 }
 
 /**
- * Build the child session's durable creation metadata: the parent's workspace,
+ * Build the child session's durable creation metadata: its workspace,
  * its direct lineage, coarse product origin, the recursion budget that must
  * survive persistence, the composition the child runs under, and the seeded
  * marker the manager adds when it creates the child from inherited history.
@@ -122,17 +122,19 @@ export function resolveChildAgentOptions(
  * @param parent - the delegating parent agent.
  * @param childDepth - the resolved delegation depth to persist.
  * @param selectedPreset - independent selection, or omission to inherit the parent.
+ * @param cwd - resolved child workspace; defaults to the parent header for direct callers.
  * @returns the `meta` for `ctx.agents.create()`.
  */
 export function childSessionMeta(
   parent: Agent,
   childDepth: number,
   selectedPreset?: string,
+  cwd = parent.session.header.cwd,
 ): NonNullable<CreateAgentOptions['meta']> {
   const parentHeader = parent.session.header
   const agentPreset = selectedPreset ?? parent.ctx.get('agentPresets')?.composedPreset(parent.ctx)
   return {
-    ...parentHeader.cwd !== undefined ? { cwd: parentHeader.cwd } : {},
+    ...cwd === undefined ? {} : { cwd },
     ...agentPreset === undefined ? {} : { agentPreset },
     parentSession: parentHeader.id,
     // Navigation classification only; the descriptor remains the authority
@@ -169,12 +171,13 @@ export const SUBAGENT_DELEGATION_CONTEXT
 /**
  * Compose a child before publication and restore historical descriptor overrides.
  * Explicit selection mounts the named preset. Omission joins a supplied creator's
- * current generation; a restored child without a saved preset uses host composition.
+ * current generation, or mounts the creator's preset in the child's own workspace when
+ * its working directory places it elsewhere; a restored child without a saved preset uses host composition.
  * Registrations belong to the child's scope.
  * @param childCtx - the child agent's scoped creation context.
  * @param parent - creator for fresh delegation; absent during target-only restoration.
  * @param composition - independent preset and any overrides read from a historical descriptor.
- * @returns A promise when mounting an independent preset; otherwise completes synchronously.
+ * @returns A promise when mounting a preset; otherwise completes synchronously.
  * @throws {SubagentError} `PRESET_UNAVAILABLE` when a preset is selected but the preset
  *   service is absent. An unknown or unloadable selected preset rejects with the registry's
  *   `RemoteError` code.
@@ -193,7 +196,12 @@ export function applyChildComposition(
       applyChildOverrides(childCtx, composition)
     })
   }
-  if (parent !== undefined) childCtx.get('agentPresets')?.composeFrom(childCtx, parent.ctx)
+  const inherited = parent === undefined ? undefined : childCtx.get('agentPresets')?.composeFrom(childCtx, parent.ctx)
+  if (inherited instanceof Promise) {
+    return inherited.then(() => {
+      applyChildOverrides(childCtx, composition)
+    })
+  }
   applyChildOverrides(childCtx, composition)
 }
 
@@ -215,12 +223,9 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
 
 /** Policy seeded onto a child session's log at the delegation boundary. */
 export interface DelegatedPolicyOverrides {
-  /**
-   * The parent's current preset identity when it runs in Auto or Full access;
-   * the child keeps it under the pinned `never` approval policy.
-   */
-  readonly permissionPreset: 'auto' | 'danger-full-access' | undefined
-  /** The parent session's explicit sandbox-mode override, or `undefined` without one. */
+  /** The requested preset identity, or the parent's current Auto or Full access identity when inherited. */
+  readonly permissionPreset: string | undefined
+  /** The requested preset's sandbox mode or the parent session's explicit override, when present. */
   readonly sandboxMode: SandboxMode | undefined
   /**
    * `'never'` whenever the approval capability is composed, `undefined`
@@ -228,26 +233,60 @@ export interface DelegatedPolicyOverrides {
    * delegation, so its asks are rejected deterministically.
    */
   readonly approvalPolicy: 'never' | undefined
+  /** Parent roots that constrain the child's cwd when both modes are workspace-write. */
+  readonly parentWritableRoots: readonly string[] | undefined
+}
+
+const SANDBOX_MODE_RANK: Record<SandboxMode, number> = {
+  'read-only': 0,
+  'workspace-write': 1,
+  'danger-full-access': 2,
 }
 
 /**
- * Capture the permission state to seed into one delegation. Call synchronously before
- * the child start's first await: a later parent switch belongs to the
- * parent's future, not to this child. Auto and Full access identities are
- * inherited only through the in-process DSH path so either can replace a stale
- * same-bundle fork value. Only the parent session's explicit sandbox override
- * is captured — never deployment defaults or one-shot grants — and the approval
- * policy is pinned to `'never'` regardless of the parent's own policy.
+ * Capture the permission state to seed into one local delegation before its first await.
+ * Without a request, inherit the parent's explicit mode and its Auto or Full access identity.
+ * Deployment defaults count toward the ceiling but are not seeded. Per-call mode overrides never count.
  * @param parent - the delegating parent agent.
- * @returns the sandbox override (or `undefined` without one) and the approval pin.
+ * @param requestedPreset - a configured preset to take the sandbox mode from, excluding Auto.
+ * @returns the seeded overrides and any parent roots that constrain the child's working directory.
+ * @throws when the preset is unavailable, lacks a sandbox policy to enforce it, or exceeds the parent's effective mode.
  */
-export function captureDelegatedPolicyOverrides(parent: Agent): DelegatedPolicyOverrides {
-  const preset = parent.ctx.get('permissionPresets')?.current(parent.session)
-  return {
-    permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
-    sandboxMode: parent.ctx.get('sandboxPolicy')?.overrideOf(parent.session),
-    approvalPolicy: parent.ctx.get('approval') === undefined ? undefined : 'never',
+export function captureDelegatedPolicyOverrides(parent: Agent, requestedPreset?: string): DelegatedPolicyOverrides {
+  const presets = parent.ctx.get('permissionPresets')
+  const sandboxPolicy = parent.ctx.get('sandboxPolicy')
+  const approvalPolicy = parent.ctx.get('approval') === undefined ? undefined : 'never'
+  const parentOverride = sandboxPolicy?.overrideOf(parent.session)
+  const parentMode = parentOverride ?? sandboxPolicy?.defaultMode
+  let sandboxMode = parentOverride
+  let permissionPreset = requestedPreset
+  if (requestedPreset === undefined) {
+    const preset = presets?.current(parent.session)
+    permissionPreset = preset === 'auto' || preset === 'danger-full-access' ? preset : undefined
+  } else {
+    if (requestedPreset === 'auto' || !presets?.names.includes(requestedPreset)) {
+      const allowed = presets?.names.filter(name => name !== 'auto').join(', ') || '(none)'
+      throw new SubagentError(`permission preset "${requestedPreset}" is not available for delegation (allowed: ${allowed})`, 'INVALID_PERMISSION_PRESET')
+    }
+    if (parentMode === undefined) {
+      throw new SubagentError('delegating with a permission preset requires sandbox policy', 'UNSUPPORTED_CAPABILITY')
+    }
+    sandboxMode = presets.resolve(requestedPreset).sandbox
+    if (SANDBOX_MODE_RANK[sandboxMode] > SANDBOX_MODE_RANK[parentMode]) {
+      throw new SubagentError(
+        `permission preset "${requestedPreset}" uses sandbox mode "${sandboxMode}", above the parent's effective mode "${parentMode}"`,
+        'PERMISSION_PRESET_EXCEEDS_PARENT',
+      )
+    }
   }
+
+  let parentWritableRoots: string[] | undefined
+  if (sandboxPolicy !== undefined && parentMode === 'workspace-write' && (sandboxMode ?? parentMode) === 'workspace-write') {
+    const { workspaceRoot } = sandboxPolicy.resolve({ session: parent.session })
+    // The child persists its cwd beyond the lifetime of any Session-local grant.
+    parentWritableRoots = [workspaceRoot, ...(sandboxPolicy.additionalWritableRoots ?? [])]
+  }
+  return { permissionPreset, sandboxMode, approvalPolicy, parentWritableRoots }
 }
 
 /**

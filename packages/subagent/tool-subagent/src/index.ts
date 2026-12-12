@@ -233,6 +233,10 @@ export function apply(ctx: Context, config: Config): void {
           ? ' Changing the route can prevent provider-side reuse of the inherited conversation prefix.'
           : ''),
       parameters: {
+        cwd: {
+          type: 'string',
+          description: 'Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write.',
+        },
         description: {
           type: 'string',
           required: true,
@@ -248,6 +252,10 @@ export function apply(ctx: Context, config: Config): void {
           type: 'string',
           required: true,
           description: wording.promptDescription,
+        },
+        permission_preset: {
+          type: 'string',
+          description: 'Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled.',
         },
         ...presets.choices === undefined ? {} : {
           agent_preset: {
@@ -343,6 +351,8 @@ export function apply(ctx: Context, config: Config): void {
           prompt: [{ type: 'text', text: args.prompt }] as ContentBlock[],
           parent,
           ...agentPreset === undefined ? {} : { agentPreset },
+          ...args.cwd === undefined ? {} : { cwd: args.cwd },
+          ...args.permission_preset === undefined ? {} : { permissionPreset: args.permission_preset },
           ...requestedChildAgentOptions !== undefined ? { agentOptions: requestedChildAgentOptions } : {},
           ...maxDepth !== undefined ? { maxDepth } : {},
         }

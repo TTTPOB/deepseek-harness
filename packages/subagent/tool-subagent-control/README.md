@@ -48,7 +48,7 @@ Sends a message to another agent in the same subagent tree. `agent` takes a name
 
 ### interrupt_agent
 
-`agent` names a descendant the same way `send_message` names its target. External executions stop permanently and cannot receive follow-ups. Local targets stop only their current turn: queued messages stay parked until a later `send_message`, descendants keep running, and the child stays available for follow-ups. The call returns when the stop request is accepted, not when the target is quiet; interrupting an already-finished agent is an accepted no-op, and self, sibling, stale, and non-ancestor callers get errored results.
+`agent` names a descendant the same way `send_message` names its target. External executions stop permanently and cannot receive follow-ups. Local targets stop their current turn and release their own background work on disposal: queued messages stay parked until a later `send_message`, descendants keep running, and the child stays available for follow-ups. The call returns when the stop request is accepted, not when the target is quiet; interrupting an already-finished agent is an accepted no-op, and self, sibling, stale, and non-ancestor callers get errored results.
 
 <a id="wait_agent"></a>
 ### wait_agent
@@ -136,9 +136,9 @@ You are a subagent delegated by agent "lead".
 Your name is "reviewer".
 The root agent of your collaboration tree is "lead".
 
-To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).
+To message other agents, use the send_message tool with the agent and message parameters.
 When you finish, use send_message to send a self-contained result to the agent that delegated you. Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.
-Use list_agents({}) to find your collaborator agents and their names.
+Use list_agents to find your collaborator agents and their names.
 ```
 
 #### Token effect

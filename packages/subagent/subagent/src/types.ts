@@ -39,6 +39,8 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
   readonly provider: string
   /** Short task label retained in cataloged child membership. */
   readonly label: string
+  /** Configured permission preset for a local child; only its sandbox mode applies, within the parent's effective mode. */
+  readonly permissionPreset?: string
   /**
    * Requested name, unique among the parent's children: 1–32 lower-case
    * letters, digits, or hyphens starting with a letter, other than `lead`.
@@ -150,10 +152,14 @@ export interface SubagentCapabilities {
  * shares these task options and defines its own label and cancellation policy.
  */
 export interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /**
+   * Initial child directory, relative to the parent's current directory (the default).
+   * For in-process children this becomes their workspace-write root. If both modes are
+   * workspace-write, the directory must resolve inside a parent writable root.
+   */
   readonly cwd?: string
   /**
-   * Independent preset id; omission joins the parent's current generation.
+   * Independent preset id; omission inherits the parent preset, mounted in the child's workspace.
    * Requires a provider with `capabilities.agentPreset` that does not inherit
    * parent context.
    */
@@ -231,6 +237,7 @@ export type SubagentStopReason = SubagentStopReasonMap[keyof SubagentStopReasonM
  */
 export interface SubagentResult {
   /**
+   * A local Turn ending with active jobs discards its intermediate output.
    * The child's final assistant output is the content of its last non-empty
    * assistant message. Empty-content messages, including usage-only messages,
    * are skipped. Without a non-empty message, the output is its accumulated

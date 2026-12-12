@@ -12,6 +12,7 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createScope, scopeOf, scopeParentOf, type Scope } from '@deepseek-ai/dsh-scope'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -104,6 +105,41 @@ function continueChild(ctx: Context, childId: SessionId) {
     delivery: 'queue', source: { kind: 'user' }, signal: new AbortController().signal,
   })
 }
+
+describe('workspace placement', () => {
+  it('starts a child placed in another workspace on its parent preset', async () => {
+    const { ctx } = await setup([textResponse('done')])
+    // Place each Agent in a workspace keyed by its session cwd, as the workspace overlay does.
+    const workspaces = new Map<string, Scope>()
+    ctx.agents.registerSetup((agentCtx, agent) => {
+      const cwd = agent.session.header.cwd!
+      const workspace = workspaces.get(cwd) ?? createScope(ctx, {})
+      workspaces.set(cwd, workspace)
+      ctx.agentPresets.place(agentCtx, { key: scopeOf(workspace.ctx)!, ctx: workspace.ctx, release: async () => {} })
+    })
+    const { agent: parent } = await ctx.agents.create({
+      sessionId: brandString<SessionId>('placed-parent'),
+      meta: { cwd: '/work/main', agentPreset: 'reviewing' },
+      agentOptions: { provider: 'mock', model: 'mock' },
+      setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'reviewing') },
+    })
+    parkParent(ctx, parent)
+    const published = new Map<string, { preset: string | undefined; workspace: object | undefined }>()
+    ctx.on('agent/created', ({ agent }) => {
+      const generation = scopeParentOf(scopeOf(agent.ctx)!)
+      published.set(agent.id, {
+        preset: ctx.agentPresets.composedPreset(agent.ctx),
+        workspace: generation === undefined ? undefined : scopeParentOf(generation),
+      })
+      return undefined
+    })
+
+    const { childId } = await ctx.subagents.startActivation({ ...startSpec(parent), cwd: '/work/tree' })
+    await settled(ctx, childId)
+
+    expect(published.get(childId)).toEqual({ preset: 'reviewing', workspace: scopeOf(workspaces.get('/work/tree')!.ctx) })
+  })
+})
 
 describe('child preset start validation', () => {
   it('rejects an explicit same-as-parent preset before starting a fork', async () => {

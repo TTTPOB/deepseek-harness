@@ -86,7 +86,7 @@ describe('dsh-tool-subagent', () => {
     expect(text(result)).toMatch(/^started subagent /)
   })
 
-  it('starts the child in the parent directory without changing it', async () => {
+  it.each([undefined, 'review'])('resolves child cwd %s without moving the parent', async (cwd) => {
     let childCwd: string | undefined
     const ctx = await setup({ provider: 'mock' }, {
       onStart: (request) => { childCwd = request.cwd },
@@ -97,9 +97,10 @@ describe('dsh-tool-subagent', () => {
       const result = await callSubagent(ctx, {
         description: 'inspect packages',
         prompt: 'list the packages',
+        ...cwd === undefined ? {} : { cwd },
       }, { agent: parent })
       expect(result.isError).toBe(false)
-      expect(childCwd).toBe(parentCwd)
+      expect(childCwd).toBe(path.resolve(parentCwd, cwd ?? '.'))
       expect(ctx.workingDirectory.get(parent.session)).toBe(parentCwd)
     } finally {
       await ctx.fiber.dispose()
@@ -111,8 +112,10 @@ describe('dsh-tool-subagent', () => {
     const schema = ctx.tools.getAll().find(s => s.name === 'subagent')
     const props = (schema!.parameters as { properties?: Record<string, unknown> }).properties ?? {}
     expect(Object.keys(props).sort()).toEqual([
+      'cwd',
       'description',
       'name',
+      'permission_preset',
       'prompt',
     ])
     expect(schema!.description).not.toContain('job_output')
@@ -868,6 +871,17 @@ describe('dsh-tool-subagent local activation', () => {
     await child!.whenIdle()
     expect(child!.session.requestHeader()?.config.reasoningEffort).toBe(effort ?? 'low')
     expect(parent.options.reasoningEffort).toBe('high')
+  })
+
+  it.each(['subagent', 'subagent_fork'])('forwards permission_preset to local validation via %s', async (name) => {
+    const { ctx, parent } = await continuableSetup()
+    if (name !== 'subagent') await ctx.plugin(tool, { provider: 'spawn', toolName: name })
+    const result = await executeToolFixture(ctx, {
+      signal: testToolSignal, name, agent: parent,
+      callId: brandString<ToolCallId>('preset'),
+      arguments: { description: 'review code', prompt: 'review the module', permission_preset: 'not-configured' },
+    })
+    expect(result.error?.info?.code).toBe('INVALID_PERMISSION_PRESET')
   })
 
   it('classifies local activations concurrency-safe', async () => {

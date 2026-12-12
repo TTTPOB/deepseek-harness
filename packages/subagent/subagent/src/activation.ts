@@ -82,8 +82,10 @@ export type ActivationResource =
   | {
     readonly kind: 'local'
     readonly handle: AgentHandle
-    /** Fold of every child event committed since this epoch began. */
-    readonly output: AssistantOutputFold
+    /** Output since the last Turn that ended with unfinished jobs. */
+    output: AssistantOutputFold
+    /** Explicit cancellation releases an idle Job owner through normal Agent disposal. */
+    jobsInterrupted?: true
     /** {@link foldConsumedWorkForEvent} state over the same events; `undefined` before the first. */
     work: ConsumedWorkFoldState | undefined
     /** The first error each fold threw; {@link captureLocalResult} rethrows it. */

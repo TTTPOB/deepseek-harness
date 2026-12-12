@@ -98,13 +98,13 @@ export function apply(ctx: Context, config: Config = {}): void {
           : `You are a subagent delegated by agent ${JSON.stringify(names.parent)}.\n`
             + `Your name is ${JSON.stringify(names.self)}.\n`
             + `The root agent of your collaboration tree is ${JSON.stringify(ROOT_AGENT_NAME)}.`
-        const guidance = ['To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).']
+        const guidance = ['To message other agents, use the send_message tool with the agent and message parameters.']
         // Team mode coordinates results through shared tasks, so only plain delegation asks for a report.
         if (names.parent !== undefined && ctx.get('agentTeams')?.isEnabled(agent) !== true) {
           guidance.push('When you finish, use send_message to send a self-contained result to the agent that delegated you. '
             + 'Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.')
         }
-        guidance.push('Use list_agents({}) to find your collaborator agents and their names.')
+        guidance.push('Use list_agents to find your collaborator agents and their names.')
         identity += '\n\n' + guidance.join('\n')
         return identity
       } catch (error: unknown) {

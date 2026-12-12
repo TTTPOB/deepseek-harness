@@ -357,10 +357,9 @@ describe('spawn preset selection', () => {
         provider: 'spawn', agentPreset: 'later',
       } }],
     })
-    const lease = await ctx.agentPresets.acquireScope('pending-reference')
+    await using lease = await ctx.agentPresets.acquireScope('pending-reference')
     const definition = ctx.tools.get('subagent', lease.key)
     expect(definition).toBeDefined()
-    await lease[Symbol.asyncDispose]()
     const handle = await ctx.agents.create({
       sessionId: brandString<SessionId>('retry-preset'),
       agentOptions: { provider: 'mock', model: 'mock' },

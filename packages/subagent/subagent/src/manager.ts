@@ -10,6 +10,8 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import type { FileSystem } from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-jobs'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -50,6 +52,32 @@ import type { SubagentDelivery } from './control-types.ts'
 import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
 import { AssistantOutputFold } from './assistant-output.ts'
 import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
+
+/** A Session can see unowned jobs too, but disposing it only cancels its own. */
+function hasActiveJobs(child: Agent): boolean {
+  return child.ctx.get('jobs')?.list(child.id).some(job =>
+    job.owner === child.id && (job.status === 'running' || job.status === 'stopping'),
+  ) === true
+}
+
+/** Resolve and compare directory identities on the same execution host. */
+async function resolveContainedDirectory(
+  fs: FileSystem, cwd: string, roots: readonly string[], signal: AbortSignal, base?: string,
+): Promise<string> {
+  const candidate = await fs.resolve(cwd, { signal, ...base === undefined ? {} : { cwd: base } })
+  if ((await fs.stat(candidate, signal))?.type === 'directory') {
+    for (const root of roots) {
+      const target = await fs.resolve(root, { signal })
+      if (fs.contains(target, candidate) && (await fs.stat(target, signal))?.type === 'directory') {
+        return fs.processPath(candidate)
+      }
+    }
+  }
+  throw new SubagentError(
+    `child cwd ${JSON.stringify(cwd)} must resolve to a directory under one of: ${roots.map(root => JSON.stringify(root)).join(', ')}`,
+    'CWD_OUTSIDE_PARENT_WORKSPACE',
+  )
+}
 
 /** Inputs shared by model steering and human prompt delivery. */
 type ChildDeliveryOptions = {
@@ -101,7 +129,7 @@ type MaterializeInputs = MaterializeBase & (
       /** Exclusive parent log offset captured at admission; undefined for a fresh child. */
       forkAsOf: SessionLogOffset | undefined
       meta: NonNullable<CreateAgentOptions['meta']>
-      /** Policy captured at delegation: the parent's sandbox override plus the approval pin. */
+      /** Sandbox mode, permission preset, writable roots and approval pin captured at delegation. */
       delegatedPolicies: DelegatedPolicyOverrides
       /** Child-owned composition record appended after the inherited marker. */
       descriptor: SubagentDescriptorData
@@ -178,7 +206,10 @@ export class SubagentManager {
     // Global, because a child may run under a scope this manager is not in.
     scope.ctx.on('session/event', (session, event) => {
       const activation = this.resident.get(session.id)
-      if (activation?.kind === 'local' && activation.handle.agent.session === session) foldLocalResult(activation, event)
+      if (activation?.kind !== 'local' || activation.handle.agent.session !== session) return
+      foldLocalResult(activation, event)
+      // A later job wake can fail before writing any assistant message.
+      if (event.type === 'turn/end' && hasActiveJobs(activation.handle.agent)) activation.output = new AssistantOutputFold()
     }, { global: true })
     installSubagentArchiveAdmission(ctx, (agent) => {
       const activation = this.resident.get(agent.id)
@@ -245,7 +276,12 @@ export class SubagentManager {
     if (activation.closing !== undefined) return
     const kind = authority.kind === 'user' ? 'user' : 'parent'
     if (activation.kind === 'local') {
-      activation.handle.agent.cancel({ kind }, { keepInbox: true })
+      const child = activation.handle.agent
+      if (hasActiveJobs(child)) {
+        activation.jobsInterrupted = true
+        this.wake(activation)
+      }
+      child.cancel({ kind }, { keepInbox: true })
     } else {
       activation.controller.abort({ kind })
       // The settlement observer reports teardown failures.
@@ -366,13 +402,16 @@ export class SubagentManager {
       })
       // Capture before the first await: a later parent switch belongs to the
       // parent's future, not to this child.
-      const delegatedPolicies = captureDelegatedPolicyOverrides(parent)
+      const delegatedPolicies = captureDelegatedPolicyOverrides(parent, spec.permissionPreset)
 
       if (spec.agentOptions?.provider !== undefined || spec.agentOptions?.model !== undefined
         || spec.agentOptions?.reasoningEffort !== undefined) {
         await this.validateModelSelection(parent.ctx, initialModel, signal)
       }
-      const cwd = await this.resolveDirectory(spec, signal)
+      const cwd = delegatedPolicies.parentWritableRoots === undefined
+        ? await this.resolveDirectory(spec, signal)
+        : await this.resolveLocalWorkspaceDirectory(spec, delegatedPolicies.parentWritableRoots, signal)
+      signal.throwIfAborted()
       const forkAsOf = currentProvider().inheritsParentContext
         ? parent.session.seq
         : undefined
@@ -403,7 +442,7 @@ export class SubagentManager {
             parent,
             cwd,
             forkAsOf,
-            meta: childSessionMeta(parent, childDepth, spec.agentPreset),
+            meta: childSessionMeta(parent, childDepth, spec.agentPreset, cwd),
             delegatedPolicies,
             descriptor,
             initialModel,
@@ -445,6 +484,9 @@ export class SubagentManager {
     spec: SubagentActivationSpec,
     start: (request: ResolvedSubagentStartRequest) => Promise<SubagentRun>,
   ): Promise<SubagentActivation> {
+    if (spec.permissionPreset !== undefined) {
+      throw new SubagentError('permission presets are not translated for external subagents', 'UNSUPPORTED_CAPABILITY')
+    }
     const { delivery, name: requestedName, parent } = spec
     this.assertAdmitting(parent)
     const ancestry = this.ancestryForChild(parent)
@@ -469,7 +511,7 @@ export class SubagentManager {
     reservation: SiblingNameReservation | undefined,
     path: string | undefined,
   ): Promise<SubagentActivation> {
-    const { provider, delivery, childId: _childId, name: _name, ...request } = spec
+    const { provider, delivery, childId: _childId, name: _name, permissionPreset: _permissionPreset, ...request } = spec
     const parent = request.parent
     return this.trackStartup(ancestry.root, spec.signal, async (signal) => {
       let activation: Activation | undefined
@@ -504,6 +546,20 @@ export class SubagentManager {
         throw error
       }
     })
+  }
+
+  private async resolveLocalWorkspaceDirectory(
+    spec: SubagentActivationSpec, roots: readonly string[], signal: AbortSignal,
+  ): Promise<string> {
+    const fs = spec.parent.ctx.get('fs')
+    if (fs === undefined) {
+      throw new SubagentError('workspace-write delegation requires an execution-world filesystem', 'UNSUPPORTED_CAPABILITY')
+    }
+    if (spec.cwd !== undefined && isAbsolute(spec.cwd)) {
+      return resolveContainedDirectory(fs, spec.cwd, roots, signal)
+    }
+    const current = await this.ctx.workingDirectory.ensure(spec.parent, signal)
+    return resolveContainedDirectory(fs, spec.cwd ?? current, roots, signal, current)
   }
 
   /** Capture the explicit or inherited directory while the parent still owns startup. */
@@ -1099,6 +1155,10 @@ export class SubagentManager {
       const wakeSettlement = (): void => { this.wake(activation) }
       if (activation.kind === 'local') {
         observeLocalFailure(activation, wakeSettlement)
+        activation.handle.agent.ctx.get('jobs')?.events.subscribe({ owner: childId }, event => {
+          // Awaited and model-killed jobs can settle without an inbox notice.
+          if (event.type === 'settled' && event.job.owner === childId) wakeSettlement()
+        })
         activation.handle.agent.ctx.on('agent/inbox/inserted', wakeSettlement)
         activation.handle.agent.ctx.on('agent/inbox/claimed', () => {
           // Claimed input means the closing text may report work the child's
@@ -1234,6 +1294,7 @@ export class SubagentManager {
     if (activation.poke !== observation) return 'retry'
     const inbox = activation.handle.agent.inbox
     if (activation.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
+    if (activation.failureAt === undefined && !activation.jobsInterrupted && hasActiveJobs(activation.handle.agent)) return 'wait'
     return 'ready'
   }
 
@@ -1266,6 +1327,9 @@ export class SubagentManager {
           await this.flushFinalState(activation)
         }
         result = captureLocalResult(activation)
+        if (activation.jobsInterrupted || (stop && hasActiveJobs(activation.handle.agent))) {
+          result = { output: [], stopReason: 'aborted' }
+        }
       }
     } catch (error: unknown) {
       resultFailure = { error }

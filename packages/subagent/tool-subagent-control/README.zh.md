@@ -48,7 +48,7 @@ kind: "package-reference"
 
 ### interrupt_agent
 
-`agent` 指定后代的方式与 `send_message` 指定目标的方式相同。外部执行永久停止，不能接收后续消息。本地目标只停止当前轮次：排队消息保留到后续 `send_message`，后代继续运行，子级仍可接受后续任务。调用在停止请求被接受时返回，不等待目标静止；中断已结束代理是成功的空操作，自身、同级、过期或非祖先调用方会收到错误。
+`agent` 指定后代的方式与 `send_message` 指定目标的方式相同。外部执行永久停止，不能接收后续消息。本地目标停止当前轮次，并在释放时取消自己的后台作业：排队消息保留到后续 `send_message`，后代继续运行，子级仍可接受后续任务。调用在停止请求被接受时返回，不等待目标静止；中断已结束代理是成功的空操作，自身、同级、过期或非祖先调用方会收到错误。
 
 <a id="wait_agent"></a>
 ### wait_agent
@@ -136,9 +136,9 @@ You are a subagent delegated by agent "lead".
 Your name is "reviewer".
 The root agent of your collaboration tree is "lead".
 
-To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).
+To message other agents, use the send_message tool with the agent and message parameters.
 When you finish, use send_message to send a self-contained result to the agent that delegated you. Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.
-Use list_agents({}) to find your collaborator agents and their names.
+Use list_agents to find your collaborator agents and their names.
 ```
 
 #### Token 影响

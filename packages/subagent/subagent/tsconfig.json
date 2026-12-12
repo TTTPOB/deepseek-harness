@@ -24,6 +24,12 @@
       "path": "../../core/agent"
     },
     {
+      "path": "../../fs/fs"
+    },
+    {
+      "path": "../../jobs/jobs"
+    },
+    {
       "path": "../../llm/llm"
     },
     {

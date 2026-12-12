@@ -43,6 +43,12 @@ export type SubagentErrorCode =
   | 'INVALID_DEPTH'
   /** An out-of-process child's working directory is relative or not enterable. */
   | 'INVALID_CWD'
+  /** The requested local workspace is not a directory inside a durable parent writable root. */
+  | 'CWD_OUTSIDE_PARENT_WORKSPACE'
+  /** The permission preset is unknown or selects Auto. */
+  | 'INVALID_PERMISSION_PRESET'
+  /** The requested sandbox mode grants more access than the parent has. */
+  | 'PERMISSION_PRESET_EXCEEDS_PARENT'
   /** A local child cannot start because the working-directory service is absent. */
   | 'WORKING_DIRECTORY_UNAVAILABLE'
   /** The caller is not the exact live agent, or does not own the target in its subagent tree. */

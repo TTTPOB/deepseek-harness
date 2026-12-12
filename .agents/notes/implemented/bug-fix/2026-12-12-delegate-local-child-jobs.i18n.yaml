@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-delegate-local-child-jobs.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-12-delegate-local-child-jobs.md
+/agent-note-keep-local-child-agents-resident-for-owned-jobs:
+  en: ec49f1bf32f96993
+  zh: 47293233ce2b6c87
+/agent-note-keep-local-child-agents-resident-for-owned-jobs/problem:
+  en: e48e2d36f921d392
+  zh: b1bbd973f3c2874c
+/agent-note-keep-local-child-agents-resident-for-owned-jobs/decision:
+  en: 6949255ab1af0e54
+  zh: be34ac834f2234ad
+/agent-note-keep-local-child-agents-resident-for-owned-jobs/alternatives-considered:
+  en: 57616175283588cd
+  zh: 1ebc26937615b0e4
+/agent-note-keep-local-child-agents-resident-for-owned-jobs/consequences:
+  en: 73a2286b4ec4209f
+  zh: 416a11ba3a43878b
