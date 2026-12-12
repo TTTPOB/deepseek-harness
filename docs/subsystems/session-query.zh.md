@@ -108,16 +108,15 @@ interface SessionEventRecord {
 
 ## 与提供方无关的过滤器和文档
 
-会话和事件过滤器数组内的各项按逻辑与（AND）组合；包含列表匹配其中任一值。`exclude-ids` 排除所有列出的会话 id，空排除列表不排除任何会话。范围包含两端。事件的 `text` 子句会对提取出的语义文本执行正则表达式扫描：搜索文本按字面量处理，按 Unicode 规则执行不区分大小写的匹配，并允许灵活匹配空白字符；该过程与全文搜索提供方无关。
+会话和事件过滤器数组内的各项按逻辑与（AND）组合；单个列表子句中的各值按逻辑或（OR）组合。范围包含两端。事件的 `text` 子句会对提取出的语义文本执行正则表达式扫描：搜索文本按字面量处理，按 Unicode 规则执行不区分大小写的匹配，并允许灵活匹配空白字符；该过程与全文搜索提供方无关。
 
 ```ts type-equiv
 /**
- * One logical-session predicate. Filters are ANDed. Inclusion lists match any
- * supplied value; an exclusion list rejects every listed id and is a no-op when empty.
+ * One logical-session predicate. A filter array is ANDed; `values` within a
+ * clause are ORed.
  */
 type SessionResultFilter =
   | { kind: 'id'; values: readonly SessionId[] }
-  | { kind: 'exclude-ids'; values: readonly SessionId[] }
   | { kind: 'cwd'; values: readonly (string | null)[] }
   | ({ kind: 'created-at' } & SessionResultRange)
   | { kind: 'parent'; values: readonly (SessionId | null)[] }
@@ -149,7 +148,7 @@ interface SessionEventSearchDocument extends SessionEventRecord {
 
 ## 全文搜索结果页
 
-`ctx.sessionQuery` 提供两种全文搜索方法。`searchSessions()` 按每个会话匹配度最高的事件对命中分组；`searchEvents()` 对同一语料库中的单条事件排序。两者都可指定会话过滤器。不透明游标绑定到规范化的查询、过滤器和结果数量上限。文本扫描不是全文搜索元数据过滤器。
+整合后的 `ctx.sessionQuery` seam 提供两个全文搜索范围。`searchSessions()` 按匹配度最强的事件对语料库分组；`searchEvents()` 搜索单个会话。请求将不透明游标与规范化后的查询、元数据过滤器和结果数量上限绑定。提供方的元数据过滤器有意不包含事件文本扫描。
 
 ```ts type-equiv
 /** Provider-owned opaque continuation token returned by session search. */
@@ -159,7 +158,7 @@ type SessionSearchCursor = Branded<'SessionSearchCursor'>
 ```ts type-equiv
 /** Cross-session full-text search request. */
 interface SessionSearchRequest {
-  /** Full-text query parsed by the provider; native FTS syntax is not accepted. */
+  /** Full-text query interpreted as data, never executable FTS syntax. */
   query: string
   /** Logical-session predicates applied before event ranking. */
   sessionFilters?: readonly SessionResultFilter[]
@@ -173,12 +172,12 @@ interface SessionSearchRequest {
 ```
 
 ```ts type-equiv
-/** Full-text search request returning individual events. */
+/** Within-session full-text search request. */
 interface SessionEventSearchRequest {
-  /** Full-text query parsed by the provider; native FTS syntax is not accepted. */
+  /** Session whose live-preferred logical log is searched. */
+  sessionId: SessionId
+  /** Full-text query interpreted as data, never executable FTS syntax. */
   query: string
-  /** Logical-session predicates applied before ranking; omit to search all sessions. */
-  sessionFilters?: readonly SessionResultFilter[]
   /** Event predicates applied before ranking. */
   filters?: readonly SessionEventMetadataFilter[]
   /** Maximum events in this page. */
@@ -198,11 +197,14 @@ interface SessionSearchPage<T> {
 }
 ```
 
-每条命中包括来自同一索引观察的会话头信息。不存在的 ID 不产生结果。
+与跨会话分组 hit 不同，会话内搜索结果即使没有命中项，也必须公开搜索时观测到的目标 header。
 
 ```ts type-equiv
-/** A ranked page of matching events with their indexed session metadata. */
-type SessionEventSearchPage = SessionSearchPage<SessionEventSearchResult>
+/** Event-search results bound to the indexed target-session observation. */
+interface SessionEventSearchPage extends SessionSearchPage<SessionEventSearchHit> {
+  /** Cloned target header from the same indexed generation as `items`. */
+  session: SessionHeader
+}
 ```
 
 ```ts type-equiv
@@ -210,14 +212,6 @@ type SessionEventSearchPage = SessionSearchPage<SessionEventSearchResult>
 interface SessionEventSearchHit extends SessionEventRecord {
   /** Plain text excerpt selected around the match. */
   snippet: string
-}
-```
-
-```ts type-equiv
-/** One event result with its session header from the same indexed observation. */
-interface SessionEventSearchResult extends SessionEventSearchHit {
-  /** Indexed header of the session that contains the event. */
-  session: SessionHeader
 }
 ```
 
@@ -355,13 +349,11 @@ type SessionQueryErrorCode =
   | 'SESSION_QUERY_CORRUPT_SESSION'
   | 'SESSION_QUERY_EVENT_NOT_FOUND'
   | 'SESSION_QUERY_INDEX_FAILED'
-  | 'SESSION_QUERY_INDEX_WARMING'
   | 'SESSION_QUERY_INVALID_CONFIG'
   | 'SESSION_QUERY_INVALID_CURSOR'
   | 'SESSION_QUERY_INVALID_FILTER'
   | 'SESSION_QUERY_INVALID_LIMIT'
   | 'SESSION_QUERY_INVALID_QUERY'
-  | 'SESSION_QUERY_EXCLUSION_ONLY'
   | 'SESSION_QUERY_INVALID_LINEAGE'
   | 'SESSION_QUERY_INVALID_SURFACE'
   | 'SESSION_QUERY_INVALID_WINDOW'
@@ -386,9 +378,16 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 Unified live-preferred session query service.
 
-Exact reads, filters, and traces are backend-independent concrete behavior. A backend implements full-text observation, reconciliation, ranking, and pagination on the same `ctx.sessionQuery` service.
+Exact reads, filters, and traces are backend-independent concrete behavior. A backend implements full-text observation, reconciliation, ranking, cursor generations, and query execution on the same `ctx.sessionQuery` service.
 
 ```ts cordis-catalog
+/**
+ * Read the metadata that summarizes one live or prepared Session in a Session list.
+ * @param session - live or prepared Session to summarize.
+ * @returns whether the Session has no turn, and its latest human-authored prompt time.
+ */
+getListMetadata(session: Session): SessionListMetadata
+
 /**
  * Observe one exact live or prepared Session without a persistence listing preflight.
  * @param sessionId - logical Session identity.
@@ -396,16 +395,6 @@ Exact reads, filters, and traces are backend-independent concrete behavior. A ba
  * @returns a caller-owned observation lease.
  */
 observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, ): Promise<SessionObservation>
-
-/**
- * Inspect domain-owned state without attaching or resuming a cold Session.
- * The getter runs synchronously after preparation and must not mutate or retain the Session.
- * @param sessionId - logical Session identity.
- * @param read - domain getter returning detached data.
- * @param signal - preparation cancellation.
- * @returns the getter's value at the current live or prepared cut.
- */
-inspectSession<T>(sessionId: SessionId, read: (session: Session) => T, signal?: AbortSignal): Promise<T>
 
 /**
  * Search the live-preferred logical corpus and group by session.
@@ -416,10 +405,10 @@ inspectSession<T>(sessionId: SessionId, read: (session: Session) => T, signal?: 
 abstract searchSessions( request: SessionSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionSearchPage<SessionSearchHit>>
 
 /**
- * Search individual events in the live-preferred logical corpus.
- * @param request - query text, session and event filters, page size, and cursor.
+ * Search events within one live-preferred logical session.
+ * @param request - target session, query text, filters, page size, and cursor.
  * @param exec - optional cancellation control.
- * @returns ranked event hits, each with the header of its indexed session.
+ * @returns matching event hits and their target header from one indexed generation.
  */
 abstract searchEvents( request: SessionEventSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionEventSearchPage>
 

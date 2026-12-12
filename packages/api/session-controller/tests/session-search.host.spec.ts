@@ -5,11 +5,14 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import {
   SessionQueryEngine,
@@ -57,6 +60,7 @@ function hit(id: string, index = 0): SessionSearchHit {
 async function baseContext(): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   return ctx
@@ -71,6 +75,10 @@ class SearchSessionQuery extends SessionQueryEngine {
     ) => Promise<unknown>,
   ) {
     super(ctx)
+  }
+
+  initialize(): Promise<void> {
+    return this[Service.init]()
   }
 
   override searchSessions(
@@ -89,8 +97,8 @@ function installSearchQuery(
   searchSessions: (
     ...args: Parameters<SessionQueryEngine['searchSessions']>
   ) => Promise<unknown>,
-): void {
-  new SearchSessionQuery(ctx, searchSessions)
+): Promise<void> {
+  return new SearchSessionQuery(ctx, searchSessions).initialize()
 }
 
 describe('session.search', () => {
@@ -108,7 +116,7 @@ describe('session.search', () => {
 
   it('searches only list-visible ids and current conversation-message events', async () => {
     const ctx = await baseContext()
-    const live = ctx.sessions.create(sid('live'), { meta: header('live', '/live') })
+    const live = await createLiveSession(ctx, { id: sid('live'), meta: header('live', '/live') })
     live.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'live text' }],
       source: { kind: 'user' },
@@ -152,7 +160,7 @@ describe('session.search', () => {
         },
       ],
     }))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
     const remote = await createSessionTestRemote(ctx, defaults)
     const signal = new AbortController().signal
 
@@ -184,51 +192,11 @@ describe('session.search', () => {
     expect(exec.signal).toBe(signal)
   })
 
-  it('retries an exclusion-only query as one escaped phrase and uses that phrase for continuation', async () => {
-    const ctx = await baseContext()
-    const found = hit('literal-exclusion')
-    ctx.sessions.create(found.header.id, { meta: found.header })
-    const query = '-"needle phrase"'
-    const literal = '"-""needle phrase"""'
-    const cursor = 'literal-next' as NonNullable<SessionSearchRequest['cursor']>
-    const searchSessions = vi.fn((request: SessionSearchRequest) => {
-      if (request.query === query) throw new SessionQueryError('add a positive term', 'SESSION_QUERY_EXCLUSION_ONLY')
-      if (request.query !== literal) return Promise.resolve({ items: [] })
-      return Promise.resolve(request.cursor === undefined
-        ? { items: [], nextCursor: cursor }
-        : { items: [found] })
-    })
-    installSearchQuery(ctx, searchSessions)
-    const remote = await createSessionTestRemote(ctx, defaults)
-
-    await expect(remote.search(request(query), new AbortController().signal)).resolves.toEqual({
-      ok: true,
-      value: { items: [{ sessionId: found.header.id, snippet: found.bestMatch.snippet }], hasMore: false },
-    })
-    expect(searchSessions.mock.calls.map(([request]) => [request.query, request.cursor])).toEqual([
-      [query, undefined], [literal, undefined], [literal, cursor],
-    ])
-    await ctx.fiber.dispose()
-  })
-
-  it('does not retry a syntax error in a query with a positive term', async () => {
-    const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
-    const searchSessions = vi.fn().mockRejectedValue(new SessionQueryError('OR branch needs a positive term', 'SESSION_QUERY_INVALID_QUERY'))
-    installSearchQuery(ctx, searchSessions)
-    const remote = await createSessionTestRemote(ctx, defaults)
-
-    await expect(remote.search(request('alpha OR -beta'), new AbortController().signal))
-      .resolves.toMatchObject({ ok: false, error: { code: 'gateway/internal' } })
-    expect(searchSessions).toHaveBeenCalledOnce()
-    await ctx.fiber.dispose()
-  })
-
   it('rejects invalid wire queries before invoking the search provider', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const searchSessions = vi.fn()
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
     const remote = await createSessionTestRemote(ctx, defaults)
 
     for (const query of ['', '   ', 'contains\0nul', 'x'.repeat(501)]) {
@@ -242,7 +210,7 @@ describe('session.search', () => {
   it('returns an empty page without invoking the index when no session is visible', async () => {
     const ctx = await baseContext()
     const searchSessions = vi.fn()
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
     const remote = await createSessionTestRemote(ctx, defaults)
 
     const response = await remote.search(
@@ -260,7 +228,7 @@ describe('session.search', () => {
   it('rejects snippets whose recorded provider violates the Host filters', async () => {
     const ctx = await baseContext()
     const visible = hit('visible')
-    ctx.sessions.create(visible.header.id, { meta: visible.header })
+    await createLiveSession(ctx, { id: visible.header.id, meta: visible.header })
     const withBestMatch = (
       index: number,
       bestMatch: Partial<SessionSearchHit['bestMatch']>,
@@ -268,7 +236,7 @@ describe('session.search', () => {
       const base = hit('visible', index)
       return { ...base, bestMatch: { ...base.bestMatch, ...bestMatch } }
     }
-    installSearchQuery(ctx, () => Promise.resolve({
+    await installSearchQuery(ctx, () => Promise.resolve({
       items: [
         withBestMatch(0, { sessionId: sid('hidden') }),
         withBestMatch(1, { surface: 'shadowed' }),
@@ -291,11 +259,43 @@ describe('session.search', () => {
     })
   })
 
+  it('gives no result slot to subagent children or side conversations while keeping rewind children', async () => {
+    const ctx = await baseContext()
+    const hidden = Array.from({ length: 20 }, (_, index) => {
+      const item = hit(`child-${index}`, index)
+      return { ...item, header: { ...item.header, origin: index % 2 === 0 ? 'side' as const : 'subagent' as const } }
+    })
+    const ordinary = hit('ordinary', 20)
+    const rewound = { ...hit('rewound', 21), header: { ...hit('rewound', 21).header, origin: 'rewind' as const, parentSession: ordinary.header.id } }
+    for (const item of [...hidden, ordinary, rewound]) {
+      await createLiveSession(ctx, { id: item.header.id, meta: item.header })
+    }
+    const searchSessions = vi.fn()
+      .mockResolvedValueOnce({ items: hidden, nextCursor: 'page-2' })
+      .mockResolvedValueOnce({ items: [ordinary, rewound] })
+    await installSearchQuery(ctx, searchSessions)
+    const response = await (await createSessionTestRemote(ctx, defaults)).search(
+      request('match'),
+      new AbortController().signal,
+    )
+
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        items: [
+          { sessionId: 'ordinary', snippet: 'match 20' },
+          { sessionId: 'rewound', snippet: 'match 21' },
+        ],
+        hasMore: false,
+      },
+    })
+  })
+
   it('pages the globally ranked stream until the 20-item Host boundary is known', async () => {
     const ctx = await baseContext()
     const items = Array.from({ length: 22 }, (_, index) => hit(`visible-${index}`, index))
     for (const item of items) {
-      ctx.sessions.create(item.header.id, { meta: item.header })
+      await createLiveSession(ctx, { id: item.header.id, meta: item.header })
     }
     const searchSessions = vi.fn()
       .mockResolvedValueOnce({
@@ -303,7 +303,7 @@ describe('session.search', () => {
         nextCursor: 'page-2',
       })
       .mockResolvedValueOnce({ items: items.slice(19) })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('match'),
       new AbortController().signal,
@@ -324,7 +324,7 @@ describe('session.search', () => {
     const ctx = await baseContext()
     const items = Array.from({ length: 21 }, (_, index) => hit(`visible-${index}`, index))
     for (const item of items) {
-      ctx.sessions.create(item.header.id, { meta: item.header })
+      await createLiveSession(ctx, { id: item.header.id, meta: item.header })
     }
     const invalidLimit = new SessionQueryError(
       'provider accepts at most 10 items',
@@ -343,7 +343,7 @@ describe('session.search', () => {
         ...end < items.length ? { nextCursor: `offset-${end}` } : {},
       })
     })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('adaptive-page-limit'),
@@ -370,7 +370,7 @@ describe('session.search', () => {
 
   it('counts a page-limit probe inside the 100-call budget', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const invalidLimit = new SessionQueryError(
       'provider accepts at most 10 items',
       'SESSION_QUERY_INVALID_LIMIT',
@@ -386,7 +386,7 @@ describe('session.search', () => {
         nextCursor: `page-${searchSessions.mock.calls.length}`,
       })
     })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('endless-pages'),
@@ -400,61 +400,171 @@ describe('session.search', () => {
     expect(searchSessions).toHaveBeenCalledTimes(100)
   })
 
-  it.each(['SESSION_QUERY_INVALID_CURSOR', 'SESSION_QUERY_STALE_CURSOR'] as const)(
-    'fails a rejected continuation (%s) without restarting from page one', async (code) => {
-      const ctx = await baseContext()
-      const partial = hit('partial')
-      ctx.sessions.create(partial.header.id, { meta: partial.header })
-      const searchSessions = vi.fn()
-        .mockResolvedValueOnce({ items: [partial], nextCursor: 'next-cursor' })
-        .mockRejectedValueOnce(new SessionQueryError('continuation rejected', code))
-      installSearchQuery(ctx, searchSessions)
-
-      const response = await (await createSessionTestRemote(ctx, defaults)).search(
-        request('rejected-continuation'),
-        new AbortController().signal,
-      )
-
-      expect(response).toMatchObject({ ok: false, error: { code: 'gateway/internal' } })
-      expect(response).not.toHaveProperty('value')
-      expect(searchSessions.mock.calls.map(([providerRequest]) => providerRequest.cursor))
-        .toEqual([undefined, 'next-cursor'])
-    },
-  )
-
-  it('gives abort priority over a coincident rejected continuation', async () => {
+  it('restarts a stale continuation with its learned limit and original visibility snapshot', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
-    const controller = new AbortController()
-    const error = new SessionQueryError('continuation rejected', 'SESSION_QUERY_INVALID_CURSOR')
-    const searchSessions = vi.fn()
-      .mockResolvedValueOnce({ items: [], nextCursor: 'next-cursor' })
-      .mockImplementationOnce(() => {
-        controller.abort()
-        return Promise.reject(error)
-      })
-    installSearchQuery(ctx, searchSessions)
+    const oldOnly = hit('old-only', 0)
+    const shared = hit('shared', 1)
+    const freshFirst = hit('fresh-first', 2)
+    const freshLast = hit('fresh-last', 3)
+    for (const item of [oldOnly, shared, freshFirst, freshLast]) {
+      await createLiveSession(ctx, { id: item.header.id, meta: item.header })
+    }
+    const late = hit('late-visible', 4)
+    const stale = new SessionQueryError(
+      'provider generation changed',
+      'SESSION_QUERY_STALE_CURSOR',
+    )
+    const invalidLimit = new SessionQueryError(
+      'provider accepts at most 10 items',
+      'SESSION_QUERY_INVALID_LIMIT',
+    )
+    const searchSessions = vi.fn(async (providerRequest: SessionSearchRequest) => {
+      switch (searchSessions.mock.calls.length) {
+        case 1:
+          expect(providerRequest).toMatchObject({ limit: 20 })
+          expect(providerRequest).not.toHaveProperty('cursor')
+          return Promise.reject(invalidLimit)
+        case 2:
+          expect(providerRequest).toMatchObject({ limit: 10 })
+          expect(providerRequest).not.toHaveProperty('cursor')
+          return Promise.resolve({
+            items: [oldOnly, shared],
+            nextCursor: 'old-cursor',
+          })
+        case 3:
+          expect(providerRequest).toMatchObject({ limit: 10 })
+          expect(providerRequest.cursor).toBe('old-cursor')
+          await createLiveSession(ctx, { id: late.header.id, meta: late.header })
+          return Promise.reject(stale)
+        case 4:
+          expect(providerRequest).toMatchObject({ limit: 10 })
+          expect(providerRequest).not.toHaveProperty('cursor')
+          return Promise.resolve({
+            items: [freshFirst, shared],
+            nextCursor: 'old-cursor',
+          })
+        case 5:
+          expect(providerRequest).toMatchObject({ limit: 10 })
+          expect(providerRequest.cursor).toBe('old-cursor')
+          return Promise.resolve({ items: [freshLast, late] })
+        default:
+          return Promise.reject(new Error('unexpected provider call'))
+      }
+    })
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
-      request('abort-continuation'),
+      request('stale-restart'),
+      new AbortController().signal,
+    )
+
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        items: [
+          { sessionId: 'fresh-first', snippet: 'match 2' },
+          { sessionId: 'shared', snippet: 'match 1' },
+          { sessionId: 'fresh-last', snippet: 'match 3' },
+        ],
+        hasMore: false,
+      },
+    })
+    expect(searchSessions).toHaveBeenCalledTimes(5)
+  })
+
+  it('counts continuous stale restarts against the 100-call budget', async () => {
+    const ctx = await baseContext()
+    const partial = hit('partial')
+    await createLiveSession(ctx, { id: partial.header.id, meta: partial.header })
+    const stale = new SessionQueryError(
+      'provider generation changed',
+      'SESSION_QUERY_STALE_CURSOR',
+    )
+    const searchSessions = vi.fn((providerRequest: SessionSearchRequest) => {
+      if (searchSessions.mock.calls.length > 100) {
+        return Promise.reject(new Error('provider was called after the shared budget'))
+      }
+      if (providerRequest.cursor !== undefined) return Promise.reject(stale)
+      return Promise.resolve({
+        items: [partial],
+        nextCursor: `cursor-${searchSessions.mock.calls.length}`,
+      })
+    })
+    await installSearchQuery(ctx, searchSessions)
+
+    const response = await (await createSessionTestRemote(ctx, defaults)).search(
+      request('stale-churn'),
+      new AbortController().signal,
+    )
+
+    expect(response.ok).toBe(false)
+    if (response.ok) throw new Error('unreachable')
+    expect(response.error.code).toBe('gateway/internal')
+    expect(response.error.message).toContain('100-call work budget')
+    expect(response).not.toHaveProperty('value')
+    expect(searchSessions).toHaveBeenCalledTimes(100)
+  })
+
+  it('gives abort priority over a coincident stale continuation failure', async () => {
+    const ctx = await baseContext()
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
+    const controller = new AbortController()
+    const stale = new SessionQueryError(
+      'provider generation changed',
+      'SESSION_QUERY_STALE_CURSOR',
+    )
+    const searchSessions = vi.fn()
+      .mockResolvedValueOnce({ items: [], nextCursor: 'stale-cursor' })
+      .mockImplementationOnce(() => {
+        controller.abort()
+        return Promise.reject(stale)
+      })
+    await installSearchQuery(ctx, searchSessions)
+
+    const response = await (await createSessionTestRemote(ctx, defaults)).search(
+      request('abort-stale'),
       controller.signal,
     )
 
-    expect(response).toMatchObject({ ok: false, error: { code: 'gateway/cancelled' } })
+    expect(response).toMatchObject({
+      ok: false,
+      error: { code: 'gateway/cancelled' },
+    })
     expect(searchSessions).toHaveBeenCalledTimes(2)
   })
 
+  it('does not retry a stale first-page failure', async () => {
+    const ctx = await baseContext()
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
+    const searchSessions = vi.fn(() => Promise.reject(new SessionQueryError(
+      'provider generation changed before paging',
+      'SESSION_QUERY_STALE_CURSOR',
+    )))
+    await installSearchQuery(ctx, searchSessions)
+
+    const response = await (await createSessionTestRemote(ctx, defaults)).search(
+      request('first-page-stale'),
+      new AbortController().signal,
+    )
+
+    expect(response).toMatchObject({
+      ok: false,
+      error: { code: 'gateway/internal' },
+    })
+    expect(response).not.toHaveProperty('value')
+    expect(searchSessions).toHaveBeenCalledOnce()
+  })
 
   it('does not adapt an invalid-limit continuation failure', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const searchSessions = vi.fn()
       .mockResolvedValueOnce({ items: [], nextCursor: 'page-2' })
       .mockRejectedValueOnce(new SessionQueryError(
         'continuation limit is invalid',
         'SESSION_QUERY_INVALID_LIMIT',
       ))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('continuation-invalid-limit'),
@@ -474,14 +584,14 @@ describe('session.search', () => {
 
   it('stops page-limit adaptation at one item', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const searchSessions = vi.fn((providerRequest: SessionSearchRequest) => Promise.reject(
       new SessionQueryError(
         `provider rejects ${providerRequest.limit}`,
         'SESSION_QUERY_INVALID_LIMIT',
       ),
     ))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('minimum-page-limit'),
@@ -498,7 +608,7 @@ describe('session.search', () => {
 
   it('gives abort priority over a coincident invalid first-page limit', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const controller = new AbortController()
     const searchSessions = vi.fn(() => {
       controller.abort()
@@ -507,7 +617,7 @@ describe('session.search', () => {
         'SESSION_QUERY_INVALID_LIMIT',
       ))
     })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('abort-invalid-limit'),
@@ -523,10 +633,10 @@ describe('session.search', () => {
 
   it('rejects an oversized provider page', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const oversized = Array.from({ length: 21 }, (_, index) => hit(`oversized-${index}`))
     const searchSessions = vi.fn(() => Promise.resolve({ items: oversized }))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('oversized-page'),
@@ -541,7 +651,7 @@ describe('session.search', () => {
 
   it('uses the learned provider limit for the overproduction guard', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const oversized = Array.from({ length: 11 }, (_, index) => hit(`oversized-${index}`))
     const searchSessions = vi.fn((providerRequest: SessionSearchRequest) => {
       if (providerRequest.limit === 20) {
@@ -552,7 +662,7 @@ describe('session.search', () => {
       }
       return Promise.resolve({ items: oversized })
     })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('adapted-oversized-page'),
@@ -569,7 +679,7 @@ describe('session.search', () => {
   it('bounds provider snippets to 240 Unicode code points without splitting astral text', async () => {
     const ctx = await baseContext()
     const visible = hit('visible')
-    ctx.sessions.create(visible.header.id, { meta: visible.header })
+    await createLiveSession(ctx, { id: visible.header.id, meta: visible.header })
     const expected = `${'x'.repeat(239)}😀`
     const overlong = {
       ...visible,
@@ -578,7 +688,7 @@ describe('session.search', () => {
         snippet: `${expected}${'y'.repeat(10_000)}`,
       },
     }
-    installSearchQuery(ctx, () => Promise.resolve({ items: [overlong] }))
+    await installSearchQuery(ctx, () => Promise.resolve({ items: [overlong] }))
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('bounded-snippet'),
@@ -596,11 +706,11 @@ describe('session.search', () => {
 
   it('fails closed when the provider repeats a continuation cursor', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const searchSessions = vi.fn()
       .mockResolvedValueOnce({ items: [], nextCursor: 'repeated' })
       .mockResolvedValueOnce({ items: [], nextCursor: 'repeated' })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('repeated-cursor'),
@@ -618,12 +728,12 @@ describe('session.search', () => {
     const ctx = await baseContext()
     const items = Array.from({ length: 21 }, (_, index) => hit(`visible-${index}`, index))
     for (const item of items) {
-      ctx.sessions.create(item.header.id, { meta: item.header })
+      await createLiveSession(ctx, { id: item.header.id, meta: item.header })
     }
     const searchSessions = vi.fn()
       .mockResolvedValueOnce({ items: items.slice(0, 20), nextCursor: 'repeated' })
       .mockResolvedValueOnce({ items: items.slice(20), nextCursor: 'repeated' })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('repeated-lookahead-cursor'),
@@ -644,13 +754,13 @@ describe('session.search', () => {
     const ctx = await baseContext()
     const items = Array.from({ length: 21 }, (_, index) => hit(`visible-${index}`, index))
     for (const item of items) {
-      ctx.sessions.create(item.header.id, { meta: item.header })
+      await createLiveSession(ctx, { id: item.header.id, meta: item.header })
     }
     const searchSessions = vi.fn()
       .mockResolvedValueOnce({ items: items.slice(0, 20), nextCursor: 'page-2' })
       .mockResolvedValueOnce({ items: items.slice(0, 20), nextCursor: 'page-3' })
       .mockResolvedValueOnce({ items: items.slice(20) })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('duplicate-pages'),
@@ -670,7 +780,7 @@ describe('session.search', () => {
 
   it('cancels on a continuation page and passes the carrier signal to both calls', async () => {
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const controller = new AbortController()
     const searchSessions = vi.fn()
       .mockResolvedValueOnce({ items: [], nextCursor: 'page-2' })
@@ -678,7 +788,7 @@ describe('session.search', () => {
         controller.abort()
         return Promise.resolve({ items: [] })
       })
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('cancel-continuation'),
@@ -707,7 +817,7 @@ describe('session.search', () => {
     const searchSessions = vi.fn((_request: SessionSearchRequest) => Promise.resolve({
       items: [hit('cold-32750')],
     }))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('large corpus'),
@@ -743,7 +853,7 @@ describe('session.search', () => {
       },
     }) as never)
     const searchSessions = vi.fn()
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('cancel-during-visibility'),
@@ -770,7 +880,7 @@ describe('session.search', () => {
       inspect,
     }) as never)
     const searchSessions = vi.fn(() => Promise.resolve({ items: [] }))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
 
     const response = await (await createSessionTestRemote(ctx, defaults)).search(
       request('header-only-visibility'),
@@ -787,7 +897,7 @@ describe('session.search', () => {
 
   it('maps preflight cancellation, query cancellation, and provider failure', async () => {
     const missingCtx = await baseContext()
-    missingCtx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(missingCtx, { id: sid('visible'), meta: header('visible') })
     const missingApi = await createSessionTestRemote(missingCtx, defaults)
     const preAborted = new AbortController()
     preAborted.abort()
@@ -801,12 +911,12 @@ describe('session.search', () => {
     })
 
     const ctx = await baseContext()
-    ctx.sessions.create(sid('visible'), { meta: header('visible') })
+    await createLiveSession(ctx, { id: sid('visible'), meta: header('visible') })
     const aborted = new SessionQueryError('provider stopped', 'SESSION_QUERY_ABORTED')
     const searchSessions = vi.fn()
       .mockRejectedValueOnce(aborted)
       .mockRejectedValueOnce(new Error('database unavailable'))
-    installSearchQuery(ctx, searchSessions)
+    await installSearchQuery(ctx, searchSessions)
     const remote = await createSessionTestRemote(ctx, defaults)
 
     const cancelled = await remote.search(

@@ -17,10 +17,13 @@ export class TestSessionQueryEngine extends SessionQueryEngine {
     return Promise.resolve({ items: [] })
   }
 
-  override searchEvents(
-    _request: SessionEventSearchRequest,
+  override async searchEvents(
+    request: SessionEventSearchRequest,
     _exec?: SessionSearchExecContext,
   ): Promise<SessionEventSearchPage> {
-    return Promise.resolve({ items: [] })
+    return {
+      session: (await this.readSurface(request.sessionId)).session,
+      items: [],
+    }
   }
 }

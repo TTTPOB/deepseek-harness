@@ -31,6 +31,10 @@ Mount `dsh-agent` with `dsh-session-projection`: it provides `ctx.agents`, the `
 
 `ctx.agents.create()` builds a fresh agent and session under one identity; `ctx.agents.resume()` loads a persisted session and rebuilds the agent on it. Both delegate to the registered factory and return an `AgentHandle` — the only object that can tear that agent down. See [`AgentFactory`](src/index.ts) for publication and failure-cleanup timing. `get(id)` and `list()` find live agents. The [subagent service](../../subagent/subagent/README.md) owns delegated execution and runtime tree membership.
 
+`seed` carries the complete constructor history. A fork additionally passes `parentSource: { sessionId, endSeq }`: the parent whose stored events the first `endSeq` seed events reproduce, as a live log or a persistence read returned them. The [loop's creation lifecycle](../agent-loop/README.md#understand-the-implementation) owns seed validation, storage, and cancellation.
+
+`ctx.agents.createFromData(data, { mode })` builds an agent on writable Session data that the caller acquired from `ctx.sessionData` and that no Session was constructed from. The registry owns `data` from the call on; the factory closes it on every failure and at agent teardown. `mode` decides three things. With `create`, for new data, the Session appends its construction markers, stores them with the seed immediately before publication, and the agent is announced as `startup`. With `restore`, for opened stored data, the Session appends the resume marker, stores it before initialization unless the caller's signal is already aborted, and the agent is announced as `resume`. With an already-aborted signal, the loop still constructs the Session and any required in-memory marker, skips flushing, and closes the data before rejecting cancellation.
+
 ```text
 const handle = await ctx.agents.create({
   sessionId,
@@ -40,7 +44,7 @@ const handle = await ctx.agents.create({
 await handle.dispose()   // stops the loop, unregisters, removes the session, unwinds the scope
 ```
 
-`AgentOptions` supplies the initial provider/model route, optional adapter-owned `reasoningEffort`, and optional positive `maxTokens` output cap. The loop validates exact-model reasoning support, resolves adapter defaults, records the effective values in the request header, and applies them to each conversation request. An optional `setup(agentCtx, agent)` callback composes the agent's scoped world before it is published: `agentCtx` owns registrations, while the explicit unpublished Agent provides its Session; the Context has no reverse Agent property. Scoped tools, prompt sections, and listeners exist before `agent/created`. Setup is composition-only: drive the agent only after creation resolves. The Session has entered its store and completed `session/created` before setup, so initialization events follow the live event feed. `ctx.agents.registerSetup(setup)` installs a fiber-owned contribution for every create and resume. Contributions run serially in registration order before the caller setup; publication commits run in that same order after all setup awaits settle. Disposing the registering fiber removes its contribution.
+`AgentOptions` supplies the initial provider/model route, optional adapter-owned `reasoningEffort`, and optional positive `maxTokens` output cap. The loop validates exact-model reasoning support, resolves adapter defaults, records the effective values in the request header, and applies them to each conversation request. An optional `setup(agentCtx, agent)` callback composes the agent's scoped world before it is published: `agentCtx` owns registrations, while the explicit unpublished Agent provides its Session; the Context has no reverse Agent property. Scoped tools, prompt sections, and listeners exist before `agent/created`. Setup is composition-only: drive the agent only after creation resolves. The Session has entered its store and completed `session/created` before setup, so initialization events follow the live event feed.
 
 <a id="model-selection"></a>
 ### Select a model
@@ -99,13 +103,13 @@ The package is built on one separation: the public `Agent` surface and registry 
 
 ### Durable inbox
 
-`Agent.inbox` exposes only the structural `Inbox` interface and the projection vocabulary stays in this package. dsh-agent-loop owns the package-internal `ReactLoopInbox` and the standard `inbox` projection; the loop service acquires one registration for the durable `agent/inbox/spliced` fold and gives each inbox a state-reading callback. The registry remains the sole owner of the live `{ 'next-turn', 'next-step' }` state. Reconstruction rejects unsafe or out-of-range splice coordinates and duplicate `MessageId` values across both pending lists and reports the offending event seq.
+`Agent.inbox` exposes the structural `Inbox` interface. The [standard inbox projection](../agent-loop/README.md#returned-input) maintains both queues and the claims available for recovery. Reconstruction rejects unsafe or out-of-range splice coordinates and duplicate `MessageId` values across both pending lists and reports the offending event seq.
 
 `Inbox` exposes pending `nextTurn` and `nextStep` messages and mutates them through `append`, `prepend`, `replace`, `remove`, `clear`, and `splice`. Ordinary removals and `clear()` are durable cancellations. At a step boundary, the loop's internal implementation claims pending input through pure deletion splices. Live notifications are deliberately per-message and minimal: `agent/inbox/inserted { message }`, `agent/inbox/claimed { message, turn }`, and `agent/inbox/discarded { message }`.
 
 ### Durable model selection
 
-`Model` and the `modelSelection` projection types live here. The default driver creates each `AgentModel` and owns projection registration alongside its inbox. Each instance binds the Session, live options, and a projection reader; it holds no second copy of the choice. The loop captures a detached selection before step preparation and retains it across retries.
+`Model` and the `modelSelection` projection types live here. The default driver creates each `AgentModel` and owns projection registration alongside its inbox. Each instance binds the Session, live options, and a projection reader; it holds no second copy of the choice. The projection includes inherited fork history: `lastUsed` is the latest request in the log, and `pending` is a later choice not yet consumed by a matching request. The loop captures a detached selection before step preparation and retains it across retries.
 
 ### Source map
 
@@ -116,7 +120,7 @@ The package is built on one separation: the public `Agent` surface and registry 
 | [`src/types.ts`](src/types.ts) | `AgentOptions`, cancellation causes, and inbox projection vocabulary |
 | [`src/dispatch.ts`](src/dispatch.ts) | `agentEvents` fused dispatcher and `assembleContextFor(agent)` |
 | [`src/model-selection.ts`](src/model-selection.ts) | `AgentModel`, its durable projection, and `installModelSelection` switch notices |
-| [`src/consumed-work.ts`](src/consumed-work.ts) | `foldConsumedWork(events)`: what the log's consumed work became |
+| [`src/consumed-work.ts`](src/consumed-work.ts) | `foldConsumedWork(events)` reports the outcome of consumed work. Its incremental form `foldConsumedWorkForEvent(state, event)` retains turn numbers only until those turns close |
 | [`src/archive-admission.ts`](src/archive-admission.ts) | The `turn` family of the Workspace registry's archive admission: a running turn and its user-cause cancel |
 
 ### Registry and lifecycle
@@ -127,7 +131,7 @@ The registry also answers the Workspace registry's archive admission ([seam](../
 
 ### Initiator scope
 
-Each driver runs its complete lifetime inside `ctx.agents.withInitiator(agent, ...)`, so inherited async chains observe that agent until the operation returns a non-Promise value, throws, or its returned Promise settles. The shared initiator slot then clears its Agent reference, so callbacks on surviving timers, watchers, or sockets read `undefined`; `withoutInitiator()` hides the Agent immediately for unrelated process-local work. A Promise whose species prevents settlement observation keeps its attribution and is excluded from teardown draining. The boundary is process-local attribution only — ambient presence is neither liveness proof nor authorization, and explicit identity stays authoritative at worker, process, persistence, and wire boundaries. Teardown rejects new boundaries, lets returned-Promise boundaries drain, then disables the underlying storage. The [initiator-scope decision](../../../.agents/notes/implemented/architecture/2026-07-15-agent-initiator-scope.md) owns the detailed contract.
+Each driver runs its complete lifetime inside `ctx.agents.withInitiator(agent, ...)`, so inherited async chains observe that agent; `withoutInitiator()` hides it for unrelated process-local work such as shared timers. The boundary is process-local attribution only — ambient presence is neither liveness proof nor authorization, and explicit identity stays authoritative at worker, process, persistence, and wire boundaries. Teardown rejects new boundaries, lets returned-Promise boundaries drain, then disables the underlying storage. The [initiator-scope decision](../../../.agents/notes/implemented/architecture/2026-07-15-agent-initiator-scope.md) owns the detailed contract.
 
 ### Ownership invariants
 

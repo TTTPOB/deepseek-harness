@@ -5,6 +5,7 @@ import LlmRuntime, { createToolResultMessage, createUserMessage } from '@deepsee
 import type { Message } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import * as DeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import { assemble } from './assemble.ts'
 import { anthropicFrame, closeMockServers, mockServer } from './mock-server.ts'
 
@@ -68,6 +69,8 @@ function frames(api: Api, tools = false): (string | ReturnType<typeof anthropicF
         reasoning_content: 'source reasoning',
         tool_calls: [0, 1].map(index => ({
           index, id: `call_${index}`, type: 'function', function: { name: 'lookup', arguments: JSON.stringify({ key: index }) },
+          // Gemini's OpenAI-compatible endpoints sign only the first call of each step.
+          ...index === 0 ? { extra_content: { google: { thought_signature: 'gemini-signature' } } } : {},
         })),
       } : {},
     }, finish_reason: null }] }),
@@ -113,6 +116,35 @@ const pairs: { a: Api; b: Api | 'deepseek-messages' }[] = [
   ...apis.map(a => ({ a, b: 'deepseek-messages' as const })),
 ]
 
+it('replays indexed reasoning details after a signature-only Chat Completions delta', async () => {
+  vi.stubEnv('PROTOCOL_ROUNDTRIP_KEY', 'fixture-key')
+  const detail = { type: 'reasoning.text', format: 'anthropic-claude-v1' }
+  const signed = [
+    { ...detail, index: 0, signature: 'signature-zero' },
+    { ...detail, index: 1, text: 'Checking.', signature: 'signature-one' },
+  ]
+  const source = await mockServer([{ events: [
+    ...signed.map(entry => JSON.stringify({ choices: [{ index: 0, delta: { reasoning_details: [entry] } }] })),
+    ...frames('openai-completions'),
+  ] }, { events: frames('openai-completions') }])
+  const ctx = new Context()
+  contexts.push(ctx)
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(LlmPiAi, { providers: {
+    gateway: { api: 'openai-completions', baseURL: source.url, apiKeyEnv: 'PROTOCOL_ROUNDTRIP_KEY', models: [{ id: 'model' }] },
+  } })
+  const prompt = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check.' }] })
+  const options = { provider: 'gateway', model: 'model' }
+  const first = await assemble(ctx, { ...options, messages: [prompt] })
+  expect(first.finish).toEqual({ kind: 'stop' })
+  const history = JSON.parse(JSON.stringify([prompt, first.message])) as Message[]
+  const second = await assemble(ctx, { ...options, messages: [...history, prompt] })
+  expect(second.finish).toEqual({ kind: 'stop' })
+  expect(wireHistory(source.requests[1], 'openai-completions')).toContainEqual(expect.objectContaining({
+    role: 'assistant', reasoning_details: [{ ...signed[0], text: '' }, signed[1]],
+  }))
+})
+
 describe('protocol history round trips', () => {
   it.each(pairs)('$a → $b → $a preserves saved content and restores native replay', async ({ a, b }) => {
     vi.stubEnv('PROTOCOL_ROUNDTRIP_KEY', 'test-key')
@@ -129,6 +161,7 @@ describe('protocol history round trips', () => {
         'route-b': { api: b, baseURL: target.url, apiKeyEnv: 'PROTOCOL_ROUNDTRIP_KEY', cacheRetention: 'none', models: [{ id: 'model' }] },
       },
     } })
+    await ctx.plugin(DeepSeekAuth)
     if (b === 'deepseek-messages') await ctx.plugin(DeepSeek, {
       baseURL: target.url, apiKeyEnv: 'PROTOCOL_ROUNDTRIP_KEY', models: [{ id: 'model' }], thinking: 'disabled',
     })
@@ -152,6 +185,9 @@ describe('protocol history round trips', () => {
         { type: 'text', textSignature: JSON.stringify({ v: 1, id: 'msg_empty' }) },
       ])
       expect(original.message.source).toMatchObject({ replayState: { response: { responseId: 'resp_original' }, blocks } })
+    } else {
+      const blocks = (original.message.source as { replayState: { blocks: unknown[] } }).replayState.blocks.filter(block => (block as { type: string }).type === 'tool-call')
+      expect(blocks).toEqual([{ type: 'tool-call', thoughtSignature: 'gemini-signature' }, { type: 'tool-call' }])
     }
     history.push(original.message, ...calls.map(call => createToolResultMessage({
       callId: call.id, content: [{ type: 'text', text: 'value' }], isError: false,
@@ -169,6 +205,10 @@ describe('protocol history round trips', () => {
     } else if (a === 'openai-responses') {
       expect(JSON.stringify(baseline)).toContain('encrypted-reasoning')
       expect(JSON.stringify(baseline)).toContain('fc_0')
+    } else {
+      const calls = baseline.flatMap(message => (message as { tool_calls?: unknown[] }).tool_calls ?? [])
+      expect(calls).toMatchObject([{ extra_content: { google: { thought_signature: 'gemini-signature' } } }, {}])
+      expect(calls[1]).not.toHaveProperty('extra_content')
     }
     const foreign = await assemble(ctx, { provider: targetProvider, model: 'model', messages: history, tools: [tool] })
     expect(foreign.finish).toEqual({ kind: 'stop' })
@@ -177,6 +217,7 @@ describe('protocol history round trips', () => {
     expect(JSON.stringify(target.requests[0])).not.toContain('encrypted-reasoning')
     expect(JSON.stringify(target.requests[0])).not.toContain('encrypted-redacted-reasoning')
     expect(JSON.stringify(target.requests[0])).not.toContain('signed-reasoning')
+    expect(JSON.stringify(target.requests[0])).not.toContain('gemini-signature')
     history.push(foreign.message, createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue with the original model.' }] }))
     history = JSON.parse(JSON.stringify(history)) as Message[]
     expect(history.slice(0, -2)).toEqual(JSON.parse(saved))

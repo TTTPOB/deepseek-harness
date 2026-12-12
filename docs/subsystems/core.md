@@ -21,7 +21,7 @@ A turn flows through the six packages in one loop: the driver in [`agent-loop`](
 
 ## Creation and ownership
 
-Consumers create agents through `ctx.agents` — `create()` builds a fresh session and agent under one caller-supplied `SessionId`, `resume()` loads a persisted session first — or declaratively through the loop's config entries. Programmatic creation returns the owner's handle:
+Consumers create agents through `ctx.agents` — `create()` builds a fresh session and agent under one caller-supplied `SessionId`, `resume()` loads a persisted session first. Creation returns the owner's handle:
 
 Source: [`packages/core/agent/src/index.ts`](../../packages/core/agent/src/index.ts)
 
@@ -37,8 +37,7 @@ Source: [`packages/core/agent/src/index.ts`](../../packages/core/agent/src/index
  *
  * `ctx.agents.get(id)` still returns a bare {@link Agent} — the handle is
  * exposed only to the consumer owner that created it; the structural provider
- * reaches the same teardown internally. Config-created agents (the loop's own
- * startup) are owned by the loop fiber and never need a handle.
+ * reaches the same teardown internally.
  */
 interface AgentHandle {
   agent: Agent
@@ -46,9 +45,9 @@ interface AgentHandle {
 }
 ```
 
-`CreateAgentOptions` carries the shared identity and everything a fresh agent needs before publication: session metadata (`meta` — validated `cwd`, fork lineage, the `isSeeded` marker, origin classification, delegation depth, and `agentPreset`), the exact fork cut in sibling field `inheritedEventCount`, an optional `seed` replay prefix, per-agent `AgentOptions`, a creation-only cancellation `signal`, and `setup`. `ResumeAgentOptions` is the persisted-identity counterpart: `resumeSessionId`, `agentOptions`, `signal`, and `setup`. The `setup` callback (`AgentSetup`) receives `(agentCtx, agent)` after Session store entry and completed `session/created`, before Agent registration: the context owns scoped registrations, while the explicit Agent supplies the exact child Session without a reverse property on the Context. Everything registered through `agentCtx` exists before `agent/created` and the first prompt assembly. Setup may return a synchronous commit invoked immediately before publication; a setup rejection, commit throw, or owner disposal unwinds the transaction, removes the Session, and preserves restored pending input and already stored events.
+`CreateAgentOptions` carries the shared identity and everything a fresh agent needs before publication: session metadata (`meta` — validated `cwd`, fork lineage, the `isSeeded` marker, origin classification, delegation depth, and `agentPreset`), the exact fork cut in sibling field `inheritedEventCount`, an optional `seed` history and, for a fork, the `parentSource` it shares the first `endSeq` seed events with, per-agent `AgentOptions`, a creation-only cancellation `signal`, and `setup`. `ResumeAgentOptions` is the persisted-identity counterpart: `resumeSessionId`, `agentOptions`, `signal`, and `setup`. The `setup` callback (`AgentSetup`) receives `(agentCtx, agent)` after Session store entry and completed `session/created`, before Agent registration: the context owns scoped registrations, while the explicit Agent supplies the exact child Session without a reverse property on the Context. Everything registered through `agentCtx` exists before `agent/created` and the first prompt assembly. Setup may return a synchronous commit invoked immediately before publication; a setup rejection, commit throw, or owner disposal unwinds the transaction, removes the Session, and preserves restored pending input and already stored events.
 
-`AgentFactory` is the creation interface behind the registry: the loop registers its factory via `ctx.agents.setFactory()`, so consumers use `ctx.agents` without depending on the concrete loop package. The registry passes creation options and the caller Context to the factory; the caller Context owns the returned handle's lifetime. The exact `create`/`resume` signatures and rollback contracts are in the [generated section](#ctxagents--agentregistry) below.
+`AgentFactory` is the creation interface behind the registry: the loop registers a plain factory via `ctx.agents.setFactory()` whose methods delegate to its private creation paths, so consumers use `ctx.agents` without depending on the concrete loop package. The registry passes creation options and the caller Context to the factory; the caller Context owns the returned handle's lifetime. The only creation method on `AgentLoop`'s public service API is `create(id, options, meta)`, a convenience that delegates to `ctx.agents.create()`. The exact `create`/`resume` signatures and rollback contracts are in the [generated section](#ctxagents--agentregistry) below.
 
 ## The agent handle
 
@@ -215,7 +214,7 @@ interface AgentOptions {
 
 Step preparation requires `provider` and `model` before prompt assembly. The deprecated `agent/request` hook may change request controls but must preserve that route. An explicit `reasoningEffort` seeds the first request on that route; exact-model resolution validates it, while omission allows the adapter default to materialize. When present, `maxTokens` must be a positive safe integer and caps every conversation-model request; omission allows the exact-model adapter default to materialize before the request header, or otherwise leaves provider behavior unchanged. An agent-scoped `deployment:persona-prefix` prompt section may shadow the global default persona.
 
-`AgentLoop` registers `modelSelection` on `ctx.sessionProjections` and exposes selection operations through each `agent.model` instance. `model/selection` records a complete choice without entering model history. A matching request header clears `pending`; the latest request remains `lastUsed`. Adapter-defaulted effort is omitted so later requests resolve the default again. `next` is null only before either a choice or a request is recorded; in that case `AgentOptions` supplies the route. The [Agent model API](../../packages/core/agent/README.md) describes selection precedence and resume policy.
+`AgentLoop` registers `modelSelection` on `ctx.sessionProjections` and exposes selection operations through each `agent.model` instance. The fold includes inherited fork history. `model/selection` records a complete choice without entering model history. A matching request header clears `pending`; the latest request remains `lastUsed`. Adapter-defaulted effort is omitted so later requests resolve the default again. `next` is null only before either a choice or a request is recorded; in that case `AgentOptions` supplies the route. The [Agent model API](../../packages/core/agent/README.md) describes selection precedence and resume policy.
 
 ```ts type-equiv
 /** Agent-owned access to the model choice for future steps. */
@@ -536,36 +535,20 @@ Source: [`packages/core/agent-default-model/src/index.ts`](../../packages/core/a
 
 ### `ctx.agentLoop` — `AgentLoop`
 
-Concrete agent factory and driver service.
+Concrete agent driver service that registers its creation factory on `ctx.agents`.
 
 ```ts cordis-catalog
 /**
  * Create an agent and session under one caller-supplied identity, owned by
- * the accessing fiber. Constructor-driven config calls mint a fresh combined
- * id before entering this boundary. When a persistence backend is mounted,
- * the session's durable identity and any seed are stored before publication.
+ * the accessing fiber. Delegates to `ctx.agents.create()`. When a persistence
+ * backend is mounted, the session's durable identity and any seed are stored
+ * before publication.
  * @param id - shared agent/session identity.
  * @param options - concrete loop options.
  * @param meta - optional fresh-session workspace metadata.
  * @returns the published running agent.
  */
 async create(id: SessionId, options: AgentOptions = {}, meta: Pick<SessionHeader, 'cwd'> = {}): Promise<Agent>
-
-/**
- * Create an owned agent on a caller-supplied session id.
- * @param ownerCtx - caller context that structurally owns the lifecycle.
- * @param options - identities, optional live parent, session seed/metadata, loop options, setup, and cancellation.
- * @returns the published handle.
- */
-async createAgent(ownerCtx: Context, options: CreateAgentOptions): Promise<AgentHandle>
-
-/**
- * Resume an owned agent from the configured persistence service.
- * @param ownerCtx - caller context that owns load, setup, and the live lifecycle.
- * @param options - persisted identity, optional live parent, loop options, setup, and cancellation.
- * @returns the published handle.
- */
-async resume(ownerCtx: Context, options: ResumeAgentOptions): Promise<AgentHandle>
 ```
 
 Types: [SessionHeader](persistence.md)
@@ -586,9 +569,9 @@ Registry of YAML-declared presets and the revisions live Agents retain.
  */
 presetForSession(session: Session): string | null
 
-/** Register a declaration; mount it on first Agent or cold inspection use.
- * @param definition - preset identity, metadata and child plugin declarations.
- * @returns an asynchronous disposer that unregisters the declaration and collects unused mounts.
+/** Register and eagerly load a definition; activation failure remains visible in the roster.
+ * @param definition Parsed configuration supplied by the declaring plugin.
+ * @returns Definition disposer after activation or its diagnostic settles; the declaring plugin owns it.
  */
 async register(definition: PresetDefinition): Promise<() => Promise<void>>
 
@@ -611,6 +594,7 @@ async list(): Promise<AgentPreset[]>
 /** Resolve an identity without starting an Agent.
  * @param id Explicit preset or the current default.
  * @returns Current metadata, including failure when activation failed.
+ * @throws RemoteError `agent-preset/no-default` when `id` is omitted and no default is configured.
  */
 async resolve(id?: string): Promise<AgentPreset>
 
@@ -620,12 +604,6 @@ async resolve(id?: string): Promise<AgentPreset>
  */
 @Remote('read') readDocument(agentPreset: string): Promise<AgentPresetDocument>
 
-/** Transfer a workspace lease into the Agent scope before caller setup.
- * @param ctx - scoped Agent context that owns the transferred lease.
- * @param placement - retained workspace placement to release with the Agent scope.
- */
-place(ctx: Context, placement: PresetPlacement): void
-
 /** Bind an unpublished Agent to the current preset revision.
  * @param ctx Agent context from its setup callback.
  * @param id Requested preset, or the default.
@@ -633,20 +611,24 @@ place(ctx: Context, placement: PresetPlacement): void
  */
 async mount(ctx: Context, id?: string): Promise<AgentPreset>
 
-/** Join a child to its parent's preset. A child placed in the parent's workspace joins the
- * exact revision the parent retains; a child placed elsewhere mounts the same preset id in its
- * own workspace, so it uses that workspace's composition.
+/** Join a child to the exact revision retained by its parent.
  * @param ctx Child Agent context.
  * @param parent Parent Agent context.
- * @returns Inherited preset id, the pending mount for a child in another workspace, or undefined in a preset-free composition.
+ * @returns Inherited preset id, or undefined in a preset-free composition.
  */
-composeFrom(ctx: Context, parent: Context): string | Promise<string> | undefined
+composeFrom(ctx: Context, parent: Context): string | undefined
 
 /** Read the preset a live Agent uses.
  * @param ctx Agent context.
  * @returns Its preset id, if bound.
  */
 composedPreset(ctx: Context): string | undefined
+
+/** Read the preset a Session's live Agent is composed under, which its log may not record yet.
+ * @param agent Target Agent.
+ * @returns Its preset id, or null when no preset composes it.
+ */
+@Remote('composed') remoteComposedPreset(agent: Agent): Promise<string | null>
 
 /** Read a service supplied inside an Agent's isolated preset group.
  * @param agent Agent whose composition is queried.
@@ -655,19 +637,22 @@ composedPreset(ctx: Context): string | undefined
  */
 serviceFor<K extends string & keyof Context>(agent: { ctx: Context }, name: K): Context[K] | undefined
 
-/** Rebind a blank Agent; the caller owns the blank-session check.
+/** Rebind an Agent whose preset can still change; the caller owns that check.
  * @param ctx Agent context.
  * @param id Requested preset.
  * @returns The bound identity.
  */
 async recompose(ctx: Context, id: string): Promise<AgentPreset>
 
-/** Select a preset before a session starts its first turn. A Session whose
- * log records the preset and whose Agent runs its current revision keeps its
- * composition; nothing is logged or announced.
+/** Select a preset while no turn is running and none has started under the
+ * Session's recorded preset. A Session that records no preset stays
+ * selectable whatever turns its log holds. A Session whose log records the
+ * preset and whose Agent runs its current revision keeps its composition;
+ * nothing is logged or announced.
  * @param agent Target Agent.
  * @param agentPreset Requested identity.
  * @returns Committed preset identity.
+ * @throws RemoteError `agent-preset/locked` once the Session's preset is fixed.
  */
 @Remote('select') async select(agent: Agent, agentPreset: string): Promise<string>
 
@@ -693,7 +678,7 @@ Source: [`packages/preset/agent-preset-registry/src/index.ts`](../../packages/pr
 
 Agent service (`ctx.agents`): tracks live agents and carries the initiating Agent through one process-local asynchronous driver chain. Agent *creation* is provided by whichever plugin implements the AgentFactory (`@deepseek-ai/dsh-agent-loop`), registered via setFactory.
 
-Initiator methods provide same-process causal attribution only. Ambient presence is neither liveness proof nor authorization; subjects and owners remain explicit, as does identity at worker, process, persistence, and wire boundaries. Returned Promise boundaries drain during teardown, except a nested lineage that starts an owning-fiber unload is excluded from its own drain. Inherited resources share a slot cleared when the operation settles, so they do not retain its Agent after completion.
+Initiator methods provide same-process causal attribution only. Ambient presence is neither liveness proof nor authorization; subjects and owners remain explicit, as does identity at worker, process, persistence, and wire boundaries. Returned Promise boundaries drain during teardown, except a nested lineage that starts an owning-fiber unload is excluded from its own drain.
 
 ```ts cordis-catalog
 /**
@@ -709,9 +694,8 @@ turnBoundaryOf(session: Session): TurnBoundaryProjection
  * that also supports agentless calls. When a parent creates a child, setup
  * reports the causal parent while the setup callback's Agent parameter
  * identifies the child.
- * @returns the inherited Agent while its operation is in flight, including
- *   before registration; `undefined` outside a boundary, inside a clearing
- *   boundary, or in inherited callbacks after the operation settles.
+ * @returns the inherited Agent, or `undefined` outside an initiator boundary
+ *   and inside an explicit clearing boundary.
  * @throws when this service instance has been disposed.
  */
 currentInitiator(): Agent | undefined
@@ -733,9 +717,6 @@ requireInitiator(): Agent
  * lifetime.
  * A queue or wire receiver may establish this boundary only after validating
  * explicit identity and resolving the exact live Agent; this method does neither.
- * Inherited callbacks lose attribution when the operation returns a non-Promise
- * value, throws, or its returned Promise settles. A Promise whose species prevents settlement
- * observation retains attribution and is excluded from teardown draining.
  * Detached work remains owned by the subsystem that starts it.
  * @param agent - initiating Agent to inherit; presence is neither liveness proof nor authorization.
  * @param operation - synchronous or asynchronous operation to invoke.
@@ -758,25 +739,18 @@ withInitiator<T>(agent: Agent, operation: () => T): T
 withoutInitiator<T>(operation: () => T): T
 
 /**
- * Register the agent-creation factory (the loop calls this on construction,
- * effect-scoped). A traced Cordis service is canonicalized to its concrete
- * target; each create/resume call is then traced through that caller's
- * context so ownership follows the caller without stacking proxy layers.
- * Throws if a factory is already registered. Returns the disposer; on
- * dispose the factory slot is cleared.
+ * Register the agent-creation factory (the loop registers its factory during
+ * startup, effect-scoped). A traced Cordis service is canonicalized to its
+ * concrete target; plain factories are called as-is. Each create/resume call
+ * passes the caller's traced context as `ownerCtx`, so ownership follows the
+ * caller without stacking proxy layers. Throws if a factory is already
+ * registered. Returns the disposer; on dispose the factory slot is cleared.
  * @param factory - the loop-owned factory {@link create}/{@link resume} delegate to.
  * @returns the disposer that clears the factory slot. The exact
  *   Cordis effect disposer (single-shot): composite (generator) effects may
  *   yield it directly — exact identity nests the teardown in order.
  */
 setFactory(factory: AgentFactory): () => void
-
-/**
- * Register setup run before each create/resume caller setup.
- * @param setup - contribution composed into unpublished Agent setup.
- * @returns disposer owned by the registering plugin fiber.
- */
-registerSetup(setup: AgentSetup): () => void
 
 /**
  * Create and publish a new agent through the registered factory.
@@ -797,6 +771,16 @@ async create(options: CreateAgentOptions): Promise<AgentHandle>
  * @returns the handle after setup, rollback-covered publication, and loop start complete.
  */
 async resume(options: ResumeAgentOptions): Promise<AgentHandle>
+
+/**
+ * Create an agent on already acquired Session data through the registered
+ * factory. The registry owns `data` from the call on and closes it when no
+ * factory is registered.
+ * @param data - writable Session data that no Session was constructed from.
+ * @param options - mode, configuration, setup, and cancellation.
+ * @returns the handle after setup, rollback-covered publication, and loop start complete.
+ */
+async createFromData(data: SessionData, options: CreateAgentFromDataOptions): Promise<AgentHandle>
 
 /**
  * Register a live agent with source `startup`. Rejects if the id is already registered or a
@@ -858,7 +842,7 @@ get(id: SessionId): Agent | undefined
 list(): Agent[]
 ```
 
-Types: [Session](session.md)
+Types: [Session](session.md) · [SessionData](session.md)
 
 Source: [`packages/core/agent/src/index.ts`](../../packages/core/agent/src/index.ts)
 
@@ -1136,31 +1120,6 @@ The turn is about to close: the model owes no response (no live tool calls, no f
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
-
-<a id="agent-loop-events"></a>
-
-### `agent-loop/*` events
-
-<a id="agent-loopconfig-start-failed--emit"></a>
-
-#### `agent-loop/config-start-failed` — emit
-
-A declarative agent entry failed before it could publish a live agent. Consumers that buffer work for the configured identity use this transient signal to reject that work instead of waiting forever. Normal factory teardown suppresses failures from the cancelled startup attempt.
-
-```ts cordis-catalog
-/**
- * A declarative agent entry failed before it could publish a live agent.
- * Consumers that buffer work for the configured identity use this
- * transient signal to reject that work instead of waiting forever. Normal
- * factory teardown suppresses failures from the cancelled startup attempt.
- * @param payload.sessionId - exact shared agent/session identity that failed startup.
- * @param payload.error - persistence, setup, or publication failure.
- * @mode emit
- */
-'agent-loop/config-start-failed'(payload: { sessionId: SessionId; error: unknown }): void
-```
-
-Source: [`packages/core/agent-loop/src/index.ts`](../../packages/core/agent-loop/src/index.ts)
 
 <a id="agent-preset-events"></a>
 

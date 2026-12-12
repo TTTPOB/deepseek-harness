@@ -31,6 +31,10 @@ kind: "package-reference"
 
 `ctx.agents.create()` 在一个身份下构建全新 agent 与会话；`ctx.agents.resume()` 加载持久化会话并在此基础上重建 agent。两者都委托给已注册工厂，并返回 `AgentHandle`——唯一能拆除该 agent 的对象。发布和失败清理的时序见 [`AgentFactory`](src/index.ts)。`get(id)` 与 `list()` 用于查找实时 agent。[subagent 服务](../../subagent/subagent/README.zh.md) 拥有委派执行和运行时树成员关系。
 
+`seed` 携带完整的构造历史。fork 另外传入 `parentSource: { sessionId, endSeq }`：前 `endSeq` 条 seed 事件所复现的父会话（按实时 log 或持久化读出的原样）。[循环的创建生命周期](../agent-loop/README.zh.md#understand-the-implementation)负责 seed 校验、存储与取消。
+
+`ctx.agents.createFromData(data, { mode })` 在调用方已从 `ctx.sessionData` 取得、且尚未用于构造任何 Session 的可写 Session 数据上构建 agent。从调用起由注册表拥有 `data`；工厂在每次失败和 agent 拆除时关闭它。`mode` 决定三件事。`create` 用于新数据：Session 追加构造标记，在发布前紧邻的时刻将其与 seed 一同存储，agent 以 `startup` 宣告。`restore` 用于已打开的已存储数据：Session 追加恢复标记，除非调用方信号已经中止，否则在初始化前存储，agent 以 `resume` 宣告。信号已中止时，循环仍构造 Session 及所需的内存标记，跳过 flush，并在关闭数据后以取消错误拒绝。
+
 ```text
 const handle = await ctx.agents.create({
   sessionId,
@@ -40,7 +44,7 @@ const handle = await ctx.agents.create({
 await handle.dispose()   // stops the loop, unregisters, removes the session, unwinds the scope
 ```
 
-`AgentOptions` 提供初始提供方／模型路由、可选的由适配器定义的 `reasoningEffort`，以及可选的正数 `maxTokens` 输出上限。循环会校验确切模型的推理（reasoning）支持、解析适配器默认值、把生效值记录在请求头中，并将它们应用到每个对话请求。可选的 `setup(agentCtx, agent)` 回调会在 agent 发布之前组合其作用域世界：`agentCtx` 拥有注册，显式的未发布 Agent 则提供其 Session；Context 不含反向 Agent 属性。作用域工具、提示词段与监听器在 `agent/created` 之前就已存在。Setup 只做组合：创建完成后才能驱动 agent。setup 开始前 Session 已进入 Store 并完成 `session/created`，因此初始化事件通过实时事件流发出。`ctx.agents.registerSetup(setup)` 为每次 create 和 resume 安装由注册 fiber 拥有的贡献。贡献按注册顺序串行执行，再执行调用方 setup；全部 setup 等待完成后，以相同顺序执行发布 commit。释放注册 fiber 会移除其贡献。
+`AgentOptions` 提供初始提供方／模型路由、可选的由适配器定义的 `reasoningEffort`，以及可选的正数 `maxTokens` 输出上限。循环会校验确切模型的推理（reasoning）支持、解析适配器默认值、把生效值记录在请求头中，并将它们应用到每个对话请求。可选的 `setup(agentCtx, agent)` 回调会在 agent 发布之前组合其作用域世界：`agentCtx` 拥有注册，显式的未发布 Agent 则提供其 Session；Context 不含反向 Agent 属性。作用域工具、提示词段与监听器在 `agent/created` 之前就已存在。Setup 只做组合：创建完成后才能驱动 agent。 setup 开始前 Session 已进入 Store 并完成 `session/created`，因此初始化事件通过实时事件流发出。
 
 <a id="model-selection"></a>
 ### 选择模型
@@ -99,13 +103,13 @@ await handle.agent.whenIdle()
 
 ### 持久 inbox
 
-`Agent.inbox` 只暴露结构型 `Inbox` 接口，投影词汇仍位于本包。dsh-agent-loop 持有包内部的 `ReactLoopInbox` 与标准 `inbox` 投影；loop 服务为持久 `agent/inbox/spliced` fold 获取一份注册，并向每个 inbox 提供状态读取回调。注册表继续作为实时 `{ 'next-turn', 'next-step' }` 状态的唯一所有者。重建过程会拒绝不安全或越界的 splice 坐标，以及跨两份待处理列表重复的 `MessageId`，并报告出错事件的 seq。
+`Agent.inbox` 暴露结构型 `Inbox` 接口。[标准 inbox 投影](../agent-loop/README.zh.md#returned-input) 维护两个队列与可恢复的领取。重建过程会拒绝不安全或越界的 splice 坐标，以及跨两个待处理队列重复的 `MessageId`，并报告出错事件的 seq。
 
 `Inbox` 暴露待处理的 `nextTurn` 与 `nextStep` 消息，并通过 `append`、`prepend`、`replace`、`remove`、`clear` 与 `splice` 变更它们。普通删除和 `clear()` 都是持久取消。在步骤边界，循环的内部实现会通过纯删除 splice 领取待处理输入。实时通知刻意采用逐消息的最小载荷：`agent/inbox/inserted { message }`、`agent/inbox/claimed { message, turn }` 与 `agent/inbox/discarded { message }`。
 
 ### 持久模型选择
 
-`Model` 和 `modelSelection` 投影类型在本包定义。默认驱动器与 inbox 一起创建每个 `AgentModel` 并拥有投影注册。每个实例绑定 Session、实时选项和投影读取器，不维护选择的第二份副本。循环在步骤准备前捕获独立选择，并在重试间保留它。
+`Model` 和 `modelSelection` 投影类型在本包定义。默认驱动器与 inbox 一起创建每个 `AgentModel` 并拥有投影注册。每个实例绑定 Session、实时选项和投影读取器，不维护选择的第二份副本。投影包含继承的 fork 历史：`lastUsed` 是日志中最近一次请求的模型，`pending` 是尚未被匹配请求消费的后续选择。循环在步骤准备前捕获独立选择，并在重试间保留它。
 
 ### 源码地图
 
@@ -116,7 +120,7 @@ await handle.agent.whenIdle()
 | [`src/types.ts`](src/types.ts) | `AgentOptions`、取消原因与收件箱投影词汇 |
 | [`src/dispatch.ts`](src/dispatch.ts) | `agentEvents` 融合分发器与 `assembleContextFor(agent)` |
 | [`src/model-selection.ts`](src/model-selection.ts) | `AgentModel`、持久投影与 `installModelSelection` 切换提示 |
-| [`src/consumed-work.ts`](src/consumed-work.ts) | `foldConsumedWork(events)`：日志消费掉的工作最终怎样了 |
+| [`src/consumed-work.ts`](src/consumed-work.ts) | `foldConsumedWork(events)` 报告已消费工作的结果。逐事件版本 `foldConsumedWorkForEvent(state, event)` 在轮次结束时释放该轮次编号 |
 | [`src/archive-admission.ts`](src/archive-admission.ts) | Workspace 注册表归档准入中的 `turn` 族：运行中的回合及其用户原因取消 |
 
 ### 注册表与生命周期
@@ -127,7 +131,7 @@ await handle.agent.whenIdle()
 
 ### 发起方作用域
 
-每个驱动器在 `ctx.agents.withInitiator(agent, ...)` 内运行其完整生命周期，因此继承的异步链会观察到该 agent，直到操作返回非 Promise 值、抛错或其返回的 Promise 结算。共享发起方 slot 随后清空 Agent 引用，因此仍存活的定时器、监听器或 socket 回调读取到 `undefined`；`withoutInitiator()` 为无关的进程本地工作立即隐藏 Agent。如果 Promise 的 species 阻止观察结算，该 Promise 会保留归因，并被排除在 teardown 排空范围外。该边界只是进程本地归因——环境中的身份既不是存活证明，也不是授权，显式身份在 worker、进程、持久化与 wire 边界保持权威。Teardown 拒绝新边界，让返回 Promise 的边界排空，然后禁用底层存储。[发起方作用域决策](../../../.agents/notes/implemented/architecture/2026-07-15-agent-initiator-scope.zh.md) 拥有详细约定。
+每个驱动器在 `ctx.agents.withInitiator(agent, ...)` 内运行其完整生命周期，因此继承的异步链会观察到该 agent；`withoutInitiator()` 为共享定时器等无关的进程本地工作隐藏它。该边界只是进程本地归因——环境中的身份既不是存活证明，也不是授权，显式身份在 worker、进程、持久化与 wire 边界保持权威。Teardown 拒绝新边界，让返回 Promise 的边界排空，然后禁用底层存储。[发起方作用域决策](../../../.agents/notes/implemented/architecture/2026-07-15-agent-initiator-scope.zh.md) 拥有详细约定。
 
 ### 所有权不变式
 

@@ -20,12 +20,6 @@ export const FTS_HIGHLIGHT_START = '\uFDD0'
 /** Collision-free marker inserted after an FTS5 match by `highlight()`. */
 export const FTS_HIGHLIGHT_END = '\uFDD1'
 
-/** Version of the shared indexed-text transformation. */
-export const FTS_TEXT_VERSION = 1
-
-const CJK_WORD_SEPARATOR = '\u200B'
-const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
-
 /** Largest page size whose internal lookahead remains an exact SQLite integer binding. */
 export const SQLITE_MAX_PAGE_LIMIT = Number.MAX_SAFE_INTEGER - 1
 
@@ -78,9 +72,9 @@ export interface NormalizedSessionRequest {
   cursor?: SessionSearchCursor
 }
 
-/** Normalized request returning individual events. */
+/** Normalized within-session request. */
 export interface NormalizedEventRequest {
-  sessionFilters: readonly SessionResultFilter[]
+  sessionId: SessionEventSearchRequest['sessionId']
   query: string
   filters: readonly SessionEventMetadataFilter[]
   limit: number
@@ -120,20 +114,22 @@ export function normalizeSessionRequest(
 }
 
 /**
- * Validate and canonicalize an event search request.
- * @param request - caller-provided query, session and event filters, limit, and cursor.
+ * Validate and canonicalize a within-session request.
+ * @param request - caller-provided target, query, filters, limit, and cursor.
  * @param limits - configured default and maximum page sizes.
- * @returns normalized request with explicit filter arrays and limit.
+ * @returns normalized request with an explicit filter array and limit.
  */
 export function normalizeEventRequest(
   request: SessionEventSearchRequest,
   limits: QueryLimits,
 ): NormalizedEventRequest {
-  const sessionFilters = materializeSessionResultFilters(request.sessionFilters ?? [])
+  if (typeof request.sessionId !== 'string') {
+    throw new SessionQueryError('session-search session id must be text', 'SESSION_QUERY_INVALID_FILTER')
+  }
   const filters = materializeMetadataFilters(request.filters ?? [])
   const cursor = materializeCursor(request.cursor)
   return {
-    sessionFilters,
+    sessionId: request.sessionId,
     query: normalizeQuery(request.query),
     filters,
     limit: normalizeLimit(request.limit, limits),
@@ -153,11 +149,6 @@ export function buildSessionWhere(filters: readonly SessionResultFilter[]): SqlW
     switch (filter.kind) {
       case 'id':
         addList(clauses, params, 'session_id', filter.values)
-        break
-      case 'exclude-ids':
-        if (filter.values.length > 0) {
-          clauses.push(`session_id NOT IN (${appendListBindings(params, filter.values)})`)
-        }
         break
       case 'cwd':
         addNullableList(clauses, params, 'cwd', filter.values)
@@ -234,28 +225,27 @@ export function quoteFtsData(query: string): string {
 }
 
 /**
- * Separate CJK characters for unicode61 and remove reserved marker collisions.
- * @param text - extracted document text or one parsed query item.
- * @returns the text used for both document indexing and phrase matching.
+ * Remove reserved marker collisions before text enters FTS5 or MATCH.
+ * @param text - extracted document text or normalized caller query.
+ * @returns text with reserved noncharacters mapped to replacement characters.
  */
-export function prepareFtsText(text: string): string {
+export function sanitizeFtsText(text: string): string {
   return text
     .replaceAll('\0', '\uFFFD')
     .replaceAll(FTS_HIGHLIGHT_START, '\uFFFD')
     .replaceAll(FTS_HIGHLIGHT_END, '\uFFFD')
-    .replace(CJK_CHAR, `${CJK_WORD_SEPARATOR}$&${CJK_WORD_SEPARATOR}`)
 }
 
 /**
- * Serialize the normalized request identity used to derive search cursor digests.
+ * Build the stable normalized request identity stored in opaque cursors.
  * @param request - normalized request whose filter ordering is canonicalized.
  * @returns deterministic JSON identity for cursor binding.
  */
 export function requestFingerprint(request: NormalizedSessionRequest | NormalizedEventRequest): string {
-  if ('filters' in request) {
+  if ('sessionId' in request) {
     return JSON.stringify({
       scope: 'events',
-      sessionFilters: canonicalFilters(request.sessionFilters),
+      sessionId: request.sessionId,
       query: request.query,
       filters: canonicalFilters(request.filters),
       limit: request.limit,
@@ -311,7 +301,7 @@ function normalizeMarkedText(markedText: string): { text: string; matchStart: nu
       matchStart ??= characters.length
       continue
     }
-    if (character === FTS_HIGHLIGHT_END || character === CJK_WORD_SEPARATOR) continue
+    if (character === FTS_HIGHLIGHT_END) continue
     if (/\s/u.test(character)) {
       if (characters.length > 0 && characters.at(-1) !== ' ') characters.push(' ')
     } else {
@@ -342,7 +332,7 @@ function normalizeQuery(value: string): string {
       'SESSION_QUERY_INVALID_QUERY',
     )
   }
-  return query
+  return sanitizeFtsText(query)
 }
 
 function materializeCursor(cursor: SessionSearchCursor | undefined): SessionSearchCursor | undefined {

@@ -7,9 +7,11 @@
  *
  * No API key needed — all servers are local/keyless.
  */
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -23,9 +25,11 @@ import { z } from 'zod'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { ToolCallId, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type ToolCallId, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { apply, probeServer } from '@deepseek-ai/dsh-mcp-client/src/index.ts'
+import { apply } from '@deepseek-ai/dsh-mcp-client/src/index.ts'
+import { probeServer } from '@deepseek-ai/dsh-mcp-client/src/probe.ts'
 import { publicToolName } from '@deepseek-ai/dsh-mcp-client/src/tools.ts'
 import { Config } from '@deepseek-ai/dsh-mcp-client'
 
@@ -41,9 +45,11 @@ const localBin = join(packageDir, 'node_modules', '.bin')
 
 async function mountRegistry(): Promise<Context> {
   const ctx = new Context()
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   return ctx
 }
 
@@ -90,7 +96,7 @@ function textOf(block: unknown): string {
 
 let callSeq = 0
 function nextCallId(): ToolCallId {
-  return ToolCallId(`e2e-${++callSeq}`)
+  return brandString<ToolCallId>(`e2e-${++callSeq}`)
 }
 
 // ---- Fixture server tests ----
@@ -104,7 +110,6 @@ describe('fixture server — controlled scenarios', () => {
     serverName: 'fixture',
     command: process.execPath,
     args: [fixtureServerPath],
-    maxBufferSize: 16 * 1024 * 1024,
     env: {},
     cwd: packageDir,
     toolCallTimeoutMs: 15_000,
@@ -125,7 +130,7 @@ describe('fixture server — controlled scenarios', () => {
   })
 
   it('discovers all fixture tools under the server namespace', () => {
-    const schemas = ctx.tools.schemas()
+    const schemas = ctx.tools.getAll()
     const names = schemas.map(s => s.name)
     expect(names).toContain('mcp__fixture__add')
     expect(names).toContain('mcp__fixture__greet')
@@ -168,19 +173,6 @@ describe('fixture server — controlled scenarios', () => {
     expect(result.content[0]).toEqual({ type: 'text', text: 'Hello, World!' })
   })
 
-  it('receives a stdio response larger than the SDK default buffer', async () => {
-    const callId = nextCallId()
-    const batch = await ctx.tools.execute({
-      signal: testToolSignal,
-      calls: [{ type: 'tool-call', id: callId, name: 'mcp__fixture__large', arguments: '{}' }],
-    })
-    expect(batch.results).toHaveLength(1)
-    const outcome = batch.results[0]!
-    expect(outcome.callId).toBe(callId)
-    expect(outcome.result.isError).toBe(false)
-    expect(textOf(outcome.result.content[0])).toHaveLength(11 * 1024 * 1024)
-  })
-
   it('executes fail() → isError result', async () => {
     const result = await executeToolFixture(ctx, {
       signal: testToolSignal,
@@ -188,6 +180,7 @@ describe('fixture server — controlled scenarios', () => {
     })
     expect(result.isError).toBe(true)
     expect(result.content[0]).toMatchObject({ type: 'text' })
+    expect(result.error?.info).toEqual({ name: 'McpToolError', code: 'MCP_TOOL_ERROR' })
   })
 
   it('executes image() → ordered durable image content', async () => {
@@ -250,7 +243,7 @@ describe('fixture server — disposal', () => {
 
     // Tools are registered before dispose.
     expect(ctx.tools.get('mcp__fixture__add')).toBeDefined()
-    expect(ctx.tools.schemas().length).toBeGreaterThanOrEqual(4)
+    expect(ctx.tools.getAll().length).toBeGreaterThanOrEqual(4)
 
     // Dispose should complete without throwing.
     await ctx.fiber.dispose()
@@ -303,7 +296,7 @@ describe('fixture server — crash recovery', () => {
     }, { timeout: 15_000, interval: 250 })
 
     // The recovered generation replaced the dead one: no duplicates, no leak.
-    const addEntries = ctx.tools.schemas().map(s => s.name).filter(name => name === 'mcp__crashy__add')
+    const addEntries = ctx.tools.getAll().map(s => s.name).filter(name => name === 'mcp__crashy__add')
     expect(addEntries).toHaveLength(1)
 
     await ctx.fiber.dispose()
@@ -368,7 +361,7 @@ describe('server-everything — official test server', () => {
   })
 
   it('discovers tools from server-everything', () => {
-    const schemas = ctx.tools.schemas()
+    const schemas = ctx.tools.getAll()
     const names = schemas.map(s => s.name)
     expect(names).toContain('mcp__everything__echo')
     expect(names).toContain('mcp__everything__get-sum')
@@ -436,7 +429,7 @@ describe('server-filesystem — real filesystem operations', () => {
   })
 
   it('discovers filesystem tools', () => {
-    const schemas = ctx.tools.schemas()
+    const schemas = ctx.tools.getAll()
     const names = schemas.map(s => s.name)
     expect(names).toContain('mcp__filesystem__read_file')
     expect(names).toContain('mcp__filesystem__write_file')
@@ -549,7 +542,7 @@ describe('streamable-http — in-process MCP server', () => {
   })
 
   it('discovers tools under the server namespace over HTTP', () => {
-    const names = ctx.tools.schemas().map(s => s.name)
+    const names = ctx.tools.getAll().map(s => s.name)
     expect(names).toContain('mcp__web__ping')
     expect(names).toContain('mcp__web__shout')
   })

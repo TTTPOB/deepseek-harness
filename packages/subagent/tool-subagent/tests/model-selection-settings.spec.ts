@@ -5,15 +5,16 @@ import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-direc
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { assembleContextFor } from '@deepseek-ai/dsh-agent'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
+import { type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createDetachedSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as tool from '../src/index.ts'
@@ -27,12 +28,12 @@ const subagentConfigs = new WeakMap<Context, Awaited<ReturnType<typeof liveConfi
 
 /** Read whether one Agent's delegation definition contains route fields. */
 function selectable(ctx: Context, agent: Awaited<ReturnType<Context['agents']['create']>>['agent']): boolean {
-  const schema = ctx.tools.schemas(agent).find(candidate => candidate.name === 'subagent')
+  const schema = ctx.tools.getAll(agent).find(candidate => candidate.name === 'subagent')
   const properties = (schema?.parameters as { properties?: Record<string, unknown> } | undefined)?.properties
   return properties?.['provider'] !== undefined
     && properties['model'] !== undefined
     && properties['reasoning_effort'] !== undefined
-    && ctx.tools.schemas(agent).some(candidate => candidate.name === 'list_subagent_models')
+    && ctx.tools.getAll(agent).some(candidate => candidate.name === 'list_subagent_models')
 }
 
 /** Mount the real settings, Agent, provider, and optional preset tool services. */
@@ -44,7 +45,7 @@ async function boot(withPreset = true): Promise<Context> {
 
   await mountAgentLoopTestDependencies(ctx)
   selectionConfigs.set(ctx, await liveConfig(ctx, SubagentModelSelectionConfig))
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await mountWorkingDirectoryFixture(ctx)
   subagentConfigs.set(ctx, await liveConfig(ctx, SubagentRuntime))
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -64,7 +65,7 @@ async function createAgent(ctx: Context, id: string, options: {
   seed?: readonly SessionEvent[]
 } = {}) {
   const handle = await ctx.agents.create({
-    sessionId: SessionId(id),
+    sessionId: brandString<SessionId>(id),
     ...options,
     setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'model-selection-test') },
   })
@@ -75,7 +76,7 @@ async function createAgent(ctx: Context, id: string, options: {
 function delegate(ctx: Context, agent: Awaited<ReturnType<typeof createAgent>>, id: string, model = 'fast-model') {
   return executeToolFixture(ctx, {
     signal: new AbortController().signal,
-    callId: ToolCallId(id),
+    callId: brandString<ToolCallId>(id),
     name: 'subagent',
     arguments: { description: 'routed work', prompt: 'do it', provider: 'alpha', model },
     agent,
@@ -101,6 +102,19 @@ describe('SubagentModelSelectionConfig', () => {
     expect(ctx.subagentModelSelection.allowedRoutes()).toEqual(ALLOWED_MODELS)
     await selectionConfigs.get(ctx)!.update({ enabled: false })
     expect(ctx.subagentModelSelection.allowedRoutes()).toBeUndefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('reads the default route live and independently of the enabled switch', async () => {
+    const ctx = ownContext(new Context())
+    selectionConfigs.set(ctx, await liveConfig(ctx, SubagentModelSelectionConfig))
+    expect(ctx.subagentModelSelection.defaultRoute()).toBeUndefined()
+    await selectionConfigs.get(ctx)!.update({ defaultModel: ALLOWED_MODELS[0] })
+    const route = ctx.subagentModelSelection.defaultRoute()
+    expect(route).toEqual(ALLOWED_MODELS[0])
+    expect(route).not.toBe(ALLOWED_MODELS[0])
+    await selectionConfigs.get(ctx)!.update({ enabled: false, defaultModel: undefined })
+    expect(ctx.subagentModelSelection.defaultRoute()).toBeUndefined()
     await ctx.fiber.dispose()
   })
 
@@ -149,9 +163,21 @@ describe('SubagentModelSelectionConfig', () => {
     await ctx.fiber.dispose()
   })
 
+  it('keeps the parent prompt and tool schemas stable when the default child route changes', async () => {
+    const ctx = await boot()
+    const parent = assembleContextFor(await createAgent(ctx, 'default-route-parent'))
+    const before = await ctx.systemPrompt.assemble(parent)
+    await selectionConfigs.get(ctx)!.update({ defaultModel: ALLOWED_MODELS[0] })
+    const after = await ctx.systemPrompt.assemble(parent)
+    expect(after.sections).toEqual(before.sections)
+    expect(after.tools).toEqual(before.tools)
+    expect(after.contexts).toEqual(before.contexts)
+    await ctx.fiber.dispose()
+  })
+
   it('ignores a policy recorded in a resumed Session', async () => {
     const ctx = await boot()
-    const seed = Session.create(SessionId('legacy-seed'))
+    const seed = await createDetachedSession(ctx, { id: brandString<SessionId>('legacy-seed') })
     seed.append('subagent/model-selection-policy', { allowedModels: ALLOWED_MODELS })
     const resumed = await createAgent(ctx, 'legacy-resumed', { seed: seed.snapshotEvents() })
     const result = await delegate(ctx, resumed, 'legacy-route')
@@ -173,7 +199,7 @@ describe('SubagentModelSelectionConfig', () => {
     })
 
     const handle = await ctx.agents.create({
-      sessionId: SessionId('direct-agent-setup'),
+      sessionId: brandString<SessionId>('direct-agent-setup'),
       setup: async (agentCtx, agent) => {
         prepared = agent
         const fiber = agentCtx.inject(tool.inject, (runtimeCtx) => {
@@ -203,7 +229,7 @@ describe('SubagentModelSelectionConfig', () => {
 
     const result = await executeToolFixture(ctx, {
       signal: new AbortController().signal,
-      callId: ToolCallId('disallowed-session-route'),
+      callId: brandString<ToolCallId>('disallowed-session-route'),
       name: 'subagent',
       arguments: {
         description: 'forced route',
@@ -224,7 +250,7 @@ describe('SubagentModelSelectionConfig', () => {
     const ctx = await boot()
     await ctx.agentPresets.register({ id: 'minimal', plugins: [] })
     const createComposed = async (id: string) => ctx.agents.create({
-      sessionId: SessionId(id),
+      sessionId: brandString<SessionId>(id),
       setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'model-selection-test') },
     })
 
@@ -273,7 +299,7 @@ describe('SubagentModelSelectionConfig', () => {
     try {
       const parent = await createAgent(ctx, 'filter-parent')
       const child = (await ctx.agents.create({
-        sessionId: SessionId('filter-child'),
+        sessionId: brandString<SessionId>('filter-child'),
         meta: { parentSession: parent.id, origin: 'subagent' },
         setup: async (childCtx) => {
           await ctx.agentPresets.mount(childCtx, 'model-selection-test')
@@ -284,7 +310,7 @@ describe('SubagentModelSelectionConfig', () => {
       expect(ctx.tools.get('subagent', child)).toBeUndefined()
       expect(ctx.tools.get('list_subagent_models', child)).toBeUndefined()
       const result = await executeToolFixture(ctx, {
-        name: 'subagent', callId: ToolCallId('filtered-delegation'), arguments: {},
+        name: 'subagent', callId: brandString<ToolCallId>('filtered-delegation'), arguments: {},
         agent: child, signal: new AbortController().signal,
       })
       expect(result.isError).toBe(true)
@@ -319,12 +345,12 @@ it('reads the saved default depth at each delegation without remounting the tool
       inheritsParentContext: false,
       start: async (request) => {
         depths.push(request.maxDepth)
-        return { id: SessionId(`depth-${depths.length}`),
+        return { id: brandString<SessionId>(`depth-${depths.length}`),
           result: Promise.resolve({ output: [], stopReason: 'completed' as const }), dispose: async () => {} }
       },
     })
     await ctx.plugin(tool, { provider: 'capture-depth' })
-    const { agent } = await ctx.agents.create({ sessionId: SessionId('live-depth-context') })
+    const { agent } = await ctx.agents.create({ sessionId: brandString<SessionId>('live-depth-context') })
     const initial = await ctx.systemPrompt.assemble(assembleContextFor(agent))
     expect(initial.contexts.find(part => part.name === 'tool:subagent:depth')?.text)
       .toBe('')

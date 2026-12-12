@@ -87,7 +87,7 @@ async function executeSessionSearch(
     if (parentValues.length === 0) return presentation.formatEmptySessionSearch()
     sessionFilters.push({ kind: 'parent', values: parentValues })
   }
-  sessionFilters.push({ kind: 'cwd', values: [cwd] }, { kind: 'exclude-ids', values: [caller.id] })
+  sessionFilters.push({ kind: 'cwd', values: [cwd] })
   const collected = await collectPages(
     maxResults,
     exec.signal,
@@ -98,7 +98,7 @@ async function executeSessionSearch(
         eventFilters,
         ...cursor === undefined ? {} : { cursor },
       }, { signal: exec.signal })),
-    hit => workspaceAccess.recordAuthorized(hit, caller) ? hit.header.id : undefined,
+    hit => hit.header.id !== caller.id && workspaceAccess.recordAuthorized(hit, caller),
   )
 
   const parentIds = collected.items
@@ -149,17 +149,15 @@ async function executeEventSearch(
     async (cursor): Promise<SessionEventSearchPage> => {
       const page = await serviceBoundary.call(ctx, exec.signal, 'event search', () =>
         ctx.sessionQuery.searchEvents({
-          sessionFilters: [{ kind: 'id', values: [sessionId] }],
+          sessionId,
           query,
           filters,
           ...cursor === undefined ? {} : { cursor },
         }, { signal: exec.signal }))
-      for (const hit of page.items) {
-        workspaceAccess.assertObservedTargetAuthorized(caller, sessionId, hit.session)
-      }
+      workspaceAccess.assertObservedTargetAuthorized(caller, sessionId, page.session)
       return page
     },
-    hit => hit.seq,
+    () => true,
   )
   return presentation.formatEventSearch(sessionId, title, collected)
 }
@@ -244,10 +242,9 @@ async function collectPages<T>(
     readonly items: readonly T[]
     readonly nextCursor?: SessionSearchCursor
   }>,
-  acceptedKey: (item: T) => string | number | undefined,
+  accept: (item: T) => boolean,
 ): Promise<SearchCollection<T>> {
   const items: T[] = []
-  const accepted = new Set<string | number>()
   const seen = new Set<SessionSearchCursor>()
   let cursor: SessionSearchCursor | undefined
   while (true) {
@@ -255,10 +252,10 @@ async function collectPages<T>(
     const page = await request(cursor)
     signal.throwIfAborted()
     for (const item of page.items) {
-      const key = acceptedKey(item)
-      if (key === undefined || accepted.has(key)) continue
-      if (items.length === maxResults) return { items, capped: true }
-      accepted.add(key)
+      if (!accept(item)) continue
+      if (items.length === maxResults) {
+        return { items, capped: true }
+      }
       items.push(item)
     }
     if (page.nextCursor === undefined) return { items, capped: false }

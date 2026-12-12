@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Config, resolveProfiles } from '../src/config.ts'
-import { THINKING_TOKEN_BUDGET_FIELDS } from '../src/catalog.ts'
+import { PROMPT_CACHE_KEY_MODES, THINKING_TOKEN_BUDGET_FIELDS } from '../src/catalog.ts'
 
 function configured(compat: Record<string, unknown>, api = 'openai-completions'): Config {
   return Config({ providers: { gateway: {
@@ -26,6 +26,25 @@ describe('pi-ai gateway compatibility declarations', () => {
       .toMatchObject({ supportsMaxOutputTokens: false })
   })
 
+  it.each(PROMPT_CACHE_KEY_MODES.flatMap(mode => [
+    { api: 'openai-completions', mode }, { api: 'openai-responses', mode },
+  ]))('preserves prompt-cache-key mode $mode on $api', ({ api, mode }) => {
+    expect(resolved({ promptCacheKeyMode: mode }, api)).toMatchObject({ promptCacheKeyMode: mode })
+  })
+
+  it.each(['requiresToolsWithToolHistory', 'requiresNonNullAssistantContent'])('preserves %s', (field) => {
+    expect(resolved({ [field]: true })).toMatchObject({ [field]: true })
+  })
+
+  it.each([true, false])('preserves message-thread support %s', (supported) => {
+    expect(resolved({ supportsMessageThreads: supported }, 'anthropic-messages'))
+      .toMatchObject({ supportsMessageThreads: supported })
+  })
+
+  it('preserves strict tool schemas on a Gemini route', () => {
+    expect(resolved({ supportsStrictMode: true }, 'google-generative-ai')).toMatchObject({ supportsStrictMode: true })
+  })
+
   it.each(['chatTemplateKwargs', 'chatTemplateArgs'])('accepts thinking.budget in %s', (field) => {
     const value = { budget: { $var: 'thinking.budget' } }
     expect(resolved({ [field]: value })).toMatchObject({ [field]: value })
@@ -36,6 +55,9 @@ describe('pi-ai gateway compatibility declarations', () => {
     { vllmPriority: 'high' },
     { vllmPriority: 0.5 },
     { supportsMaxOutputTokens: 'false' },
+    { promptCacheKeyMode: 'sometimes' },
+    { requiresToolsWithToolHistory: 'true' },
+    { supportsMessageThreads: 'auto' },
     { chatTemplateKwargs: { budget: { $var: 'thinking.unknown' } } },
     { chatTemplateArgs: { budget: { $var: 'thinking.unknown' } } },
   ])('rejects invalid schema values: %j', (compat) => {
@@ -46,56 +68,48 @@ describe('pi-ai gateway compatibility declarations', () => {
     { thinkingTokenBudgetField: 'thinking_budget' },
     { vllmPriority: 0 },
     { supportsMaxOutputTokens: false },
+    { promptCacheKeyMode: 'enabled' },
+    { requiresToolsWithToolHistory: true },
   ])('rejects fields on a protocol that cannot consume them: %j', (compat) => {
     expect(() => resolved(compat, 'anthropic-messages')).toThrow(/compat/)
   })
 
+  it.each(['supportsMidConvoSystemMessages', 'supportsMidConvoToolChanges'])('preserves Anthropic conversation update %s', (field) => {
+    expect(resolved({ [field]: true }, 'anthropic-messages')).toMatchObject({ [field]: true })
+  })
+
+  it.each(['supportsMidConvoSystemMessages', 'supportsMidConvoToolChanges'])('refuses %s on a Chat Completions route', (field) => {
+    expect(() => resolved({ [field]: true }))
+      .toThrow(/no model on the route speaks a protocol that takes it; it exists on anthropic-messages/)
+  })
+
   it.each([
-    'supportsMidConvoEffort', 'allowedFallbackModels', 'sessionAffinityFormat',
+    'supportsMidConvoEffort', 'allowedFallbackModels', 'supportsMidConvoToolAdditions', 'sessionAffinityFormat',
   ])('withholds catalog-owned %s', (field) => {
     expect(() => resolved({ [field]: true }, 'anthropic-messages'))
       .toThrow(/which is not configurable here/)
   })
 
-  it.each(['openai-completions', 'anthropic-messages', 'openai-responses'])(
-    'preserves explicit system update capability for %s', (api) => {
-      expect(resolved({ supportsMidConvoSystemMessages: true }, api))
-        .toMatchObject({ supportsMidConvoSystemMessages: true })
-    })
-
-  it('preserves catalog protocol system update capability', () => {
-    const route = resolveProfiles({ mistral: { compat: { supportsMidConvoSystemMessages: true } } }).get('mistral')
-    expect(route?.piProvider?.getModels()[0]?.compat).toMatchObject({ supportsMidConvoSystemMessages: true })
+  it('withholds Bedrock reasoning replay', () => {
+    expect(() => resolveProfiles({
+      'amazon-bedrock': { compat: { supportsReasoningReplay: false } as never },
+    }))
+      .toThrow(/which is not configurable here/)
   })
 
-  it('preserves protocol-specific tool update capabilities', () => {
-    expect(resolved({ supportsMidConvoToolAdditions: true }))
-      .toMatchObject({ supportsMidConvoToolAdditions: true })
-    expect(resolved({ supportsMidConvoToolChanges: true }, 'anthropic-messages'))
-      .toMatchObject({ supportsMidConvoToolChanges: true })
+  it('offers strict tool schemas to Mistral', () => {
+    expect(resolveProfiles({ mistral: { compat: { supportsStrictMode: true } } }).get('mistral')?.piProvider?.getModels()[0]?.compat)
+      .toMatchObject({ supportsStrictMode: true })
   })
 
-  it.each(['supportsAdditionalTools', 'supportsToolSearch'])('preserves Responses %s', (field) => {
-    expect(resolved({ [field]: true }, 'openai-responses')).toMatchObject({ [field]: true })
-    expect(() => resolved({ [field]: true })).toThrow(/compat/)
+  it('refuses conversation updates on a Mistral route', () => {
+    expect(() => resolveProfiles({
+      mistral: { compat: { supportsMidConvoSystemMessages: true } },
+    }))
+      .toThrow(/no model on the route speaks a protocol that takes it; it exists on anthropic-messages/)
   })
 
   it('keeps generic additions absent unless configured', () => {
     expect(resolved({})).toBeUndefined()
-  })
-})
-describe('Removed Responses compatibility settings', () => {
-  it.each([
-    ['maxConsecutiveWhitespaceChars', 5000],
-    ['maxRepeatedPatternChars', 5000],
-    ['systemPromptFormat', 'instructions'],
-  ])('rejects %s on providers and models after config parsing', (field, value) => {
-    const compat = { [field]: value }
-    const connection = { api: 'openai-responses', baseURL: 'https://gateway.test/v1' }
-    const modelConfig = Config({ providers: { gateway: { ...connection, models: [{ id: 'model', compat }] } } })
-    const diagnostic = 'sets compat "' + field + '", which no wire protocol declares'
-    expect(() => resolved(compat, connection.api)).toThrow(diagnostic)
-    expect(() => resolveProfiles(structuredClone(modelConfig.providers.get()) as import('../src/config.ts').Options['providers']))
-      .toThrow(diagnostic)
   })
 })

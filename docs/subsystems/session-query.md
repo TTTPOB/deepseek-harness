@@ -108,16 +108,15 @@ interface SessionEventRecord {
 
 ## Provider-independent filters and documents
 
-Session and event filter arrays are ANDed; inclusion lists match any listed value. An `exclude-ids` clause removes every listed session id and is a no-op when empty. Ranges are inclusive. The event `text` clause is a literal Unicode case-insensitive, whitespace-flexible regular-expression scan over extracted semantic text, independent of full-text providers.
+Session and event filter arrays are ANDed; values inside one list clause are ORed. Ranges are inclusive. The event `text` clause is a literal Unicode case-insensitive, whitespace-flexible regular-expression scan over extracted semantic text, independent of full-text providers.
 
 ```ts type-equiv
 /**
- * One logical-session predicate. Filters are ANDed. Inclusion lists match any
- * supplied value; an exclusion list rejects every listed id and is a no-op when empty.
+ * One logical-session predicate. A filter array is ANDed; `values` within a
+ * clause are ORed.
  */
 type SessionResultFilter =
   | { kind: 'id'; values: readonly SessionId[] }
-  | { kind: 'exclude-ids'; values: readonly SessionId[] }
   | { kind: 'cwd'; values: readonly (string | null)[] }
   | ({ kind: 'created-at' } & SessionResultRange)
   | { kind: 'parent'; values: readonly (SessionId | null)[] }
@@ -149,7 +148,7 @@ interface SessionEventSearchDocument extends SessionEventRecord {
 
 ## Full-text search pages
 
-`ctx.sessionQuery` has two full-text methods. `searchSessions()` groups hits by the strongest event per session; `searchEvents()` ranks individual events across the same corpus. Both accept optional session filters. The opaque cursor binds to the normalized query, filters, and limit. The event text-scan clause is not a full-text metadata filter.
+The combined `ctx.sessionQuery` seam has two full-text scopes. `searchSessions()` groups the corpus by strongest matching event; `searchEvents()` searches one session. Requests bind an opaque cursor to the normalized query, metadata filters, and limit. The event text scan is intentionally absent from provider metadata filters.
 
 ```ts type-equiv
 /** Provider-owned opaque continuation token returned by session search. */
@@ -159,7 +158,7 @@ type SessionSearchCursor = Branded<'SessionSearchCursor'>
 ```ts type-equiv
 /** Cross-session full-text search request. */
 interface SessionSearchRequest {
-  /** Full-text query parsed by the provider; native FTS syntax is not accepted. */
+  /** Full-text query interpreted as data, never executable FTS syntax. */
   query: string
   /** Logical-session predicates applied before event ranking. */
   sessionFilters?: readonly SessionResultFilter[]
@@ -173,12 +172,12 @@ interface SessionSearchRequest {
 ```
 
 ```ts type-equiv
-/** Full-text search request returning individual events. */
+/** Within-session full-text search request. */
 interface SessionEventSearchRequest {
-  /** Full-text query parsed by the provider; native FTS syntax is not accepted. */
+  /** Session whose live-preferred logical log is searched. */
+  sessionId: SessionId
+  /** Full-text query interpreted as data, never executable FTS syntax. */
   query: string
-  /** Logical-session predicates applied before ranking; omit to search all sessions. */
-  sessionFilters?: readonly SessionResultFilter[]
   /** Event predicates applied before ranking. */
   filters?: readonly SessionEventMetadataFilter[]
   /** Maximum events in this page. */
@@ -198,11 +197,14 @@ interface SessionSearchPage<T> {
 }
 ```
 
-Each event hit includes its own session header from the same indexed observation. An exact id that is absent produces no hits.
+Unlike grouped cross-session hits, a within-session search must also expose its observed target header even when the page contains no hits.
 
 ```ts type-equiv
-/** A ranked page of matching events with their indexed session metadata. */
-type SessionEventSearchPage = SessionSearchPage<SessionEventSearchResult>
+/** Event-search results bound to the indexed target-session observation. */
+interface SessionEventSearchPage extends SessionSearchPage<SessionEventSearchHit> {
+  /** Cloned target header from the same indexed generation as `items`. */
+  session: SessionHeader
+}
 ```
 
 ```ts type-equiv
@@ -210,14 +212,6 @@ type SessionEventSearchPage = SessionSearchPage<SessionEventSearchResult>
 interface SessionEventSearchHit extends SessionEventRecord {
   /** Plain text excerpt selected around the match. */
   snippet: string
-}
-```
-
-```ts type-equiv
-/** One event result with its session header from the same indexed observation. */
-interface SessionEventSearchResult extends SessionEventSearchHit {
-  /** Indexed header of the session that contains the event. */
-  session: SessionHeader
 }
 ```
 
@@ -355,13 +349,11 @@ type SessionQueryErrorCode =
   | 'SESSION_QUERY_CORRUPT_SESSION'
   | 'SESSION_QUERY_EVENT_NOT_FOUND'
   | 'SESSION_QUERY_INDEX_FAILED'
-  | 'SESSION_QUERY_INDEX_WARMING'
   | 'SESSION_QUERY_INVALID_CONFIG'
   | 'SESSION_QUERY_INVALID_CURSOR'
   | 'SESSION_QUERY_INVALID_FILTER'
   | 'SESSION_QUERY_INVALID_LIMIT'
   | 'SESSION_QUERY_INVALID_QUERY'
-  | 'SESSION_QUERY_EXCLUSION_ONLY'
   | 'SESSION_QUERY_INVALID_LINEAGE'
   | 'SESSION_QUERY_INVALID_SURFACE'
   | 'SESSION_QUERY_INVALID_WINDOW'
@@ -386,9 +378,16 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 Unified live-preferred session query service.
 
-Exact reads, filters, and traces are backend-independent concrete behavior. A backend implements full-text observation, reconciliation, ranking, and pagination on the same `ctx.sessionQuery` service.
+Exact reads, filters, and traces are backend-independent concrete behavior. A backend implements full-text observation, reconciliation, ranking, cursor generations, and query execution on the same `ctx.sessionQuery` service.
 
 ```ts cordis-catalog
+/**
+ * Read the metadata that summarizes one live or prepared Session in a Session list.
+ * @param session - live or prepared Session to summarize.
+ * @returns whether the Session has no turn, and its latest human-authored prompt time.
+ */
+getListMetadata(session: Session): SessionListMetadata
+
 /**
  * Observe one exact live or prepared Session without a persistence listing preflight.
  * @param sessionId - logical Session identity.
@@ -396,16 +395,6 @@ Exact reads, filters, and traces are backend-independent concrete behavior. A ba
  * @returns a caller-owned observation lease.
  */
 observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, ): Promise<SessionObservation>
-
-/**
- * Inspect domain-owned state without attaching or resuming a cold Session.
- * The getter runs synchronously after preparation and must not mutate or retain the Session.
- * @param sessionId - logical Session identity.
- * @param read - domain getter returning detached data.
- * @param signal - preparation cancellation.
- * @returns the getter's value at the current live or prepared cut.
- */
-inspectSession<T>(sessionId: SessionId, read: (session: Session) => T, signal?: AbortSignal): Promise<T>
 
 /**
  * Search the live-preferred logical corpus and group by session.
@@ -416,10 +405,10 @@ inspectSession<T>(sessionId: SessionId, read: (session: Session) => T, signal?: 
 abstract searchSessions( request: SessionSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionSearchPage<SessionSearchHit>>
 
 /**
- * Search individual events in the live-preferred logical corpus.
- * @param request - query text, session and event filters, page size, and cursor.
+ * Search events within one live-preferred logical session.
+ * @param request - target session, query text, filters, page size, and cursor.
  * @param exec - optional cancellation control.
- * @returns ranked event hits, each with the header of its indexed session.
+ * @returns matching event hits and their target header from one indexed generation.
  */
 abstract searchEvents( request: SessionEventSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionEventSearchPage>
 

@@ -1,9 +1,10 @@
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 /**
  * Tests for the mcp-client plugin's `apply` lifecycle entry point.
  * Isolated file so vi.mock of the MCP SDK doesn't pollute other test suites.
  */
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import assert from 'node:assert/strict'
 import { describe, expect, it, vi, beforeEach, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -79,9 +80,11 @@ import { apply, name, inject, Config as ConfigSchema } from '@deepseek-ai/dsh-mc
 async function mountRegistry(): Promise<Context> {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   return ctx
 }
 
@@ -144,20 +147,6 @@ describe('mcp-client plugin module exports', () => {
       command: 'echo',
     } as never)
     expect(resolved.serverName).toBe('github-prod_1')
-  })
-
-  it('preserves the SDK default when no stdio buffer size is configured', () => {
-    expect(ConfigSchema({ transport: 'stdio', serverName: 'srv', command: 'echo' } as never))
-      .not.toHaveProperty('maxBufferSize')
-  })
-
-  it('accepts a positive integer stdio buffer size and rejects invalid limits', () => {
-    expect(ConfigSchema({ transport: 'stdio', serverName: 'srv', command: 'echo', maxBufferSize: 67_108_864 } as never))
-      .toHaveProperty('maxBufferSize', 67_108_864)
-    for (const maxBufferSize of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => ConfigSchema({ transport: 'stdio', serverName: 'srv', command: 'echo', maxBufferSize } as never))
-        .toThrow()
-    }
   })
 
   it('Config schema materializes reconnect defaults and merges partial overrides', () => {
@@ -231,15 +220,8 @@ describe('apply (plugin lifecycle)', () => {
     expect(mockConnect).toHaveBeenCalled()
     expect(mockListTools).toHaveBeenCalled()
     expect(mockSetNotificationHandler).toHaveBeenCalled()
-    expect(vi.mocked(StdioClientTransport).mock.calls.at(-1)?.[0]).not.toHaveProperty('maxBufferSize')
     expect(ctx.tools.get('mcp__srv__remote')).toBeDefined()
     expect(ctx.tools.get('remote')).toBeUndefined()
-  })
-
-  it('passes the configured byte limit to the SDK stdio transport', async () => {
-    const maxBufferSize = 67_108_864
-    await apply(ctx, ConfigSchema({ transport: 'stdio', command: 'echo', serverName: 'large', maxBufferSize }))
-    expect(StdioClientTransport).toHaveBeenCalledWith(expect.objectContaining({ maxBufferSize }))
   })
 
   it('keeps the Cordis plugin loading until initial discovery publishes its tools', async () => {
@@ -285,7 +267,7 @@ describe('apply (plugin lifecycle)', () => {
       await activation
       expect(mockClose).toHaveBeenCalledTimes(1)
       expect(mockListTools).not.toHaveBeenCalled()
-      expect(ctx.tools.schemas()).toEqual([])
+      expect(ctx.tools.getAll()).toEqual([])
     } finally {
       connecting.resolve()
       await ctx.fiber.dispose()
@@ -304,9 +286,11 @@ describe('apply (plugin lifecycle)', () => {
 
   it('releases the serverName reservation on dispose', async () => {
     const first = new Context()
+    await first.plugin(PersistedSessionDataService)
+    await first.plugin(SessionProjectionRegistry)
     await first.plugin(SystemPrompt)
     await first.plugin(ToolRuntime)
-    await first.plugin(NativeToolExecutor)
+    await first.plugin(NativeToolRegistry)
     await apply(first, stdioConfig)
 
     await first.fiber.dispose()
@@ -315,9 +299,11 @@ describe('apply (plugin lifecycle)', () => {
     // Same root would conflict; a fresh app root reuses the name freely,
     // and the disposed instance no longer holds the reservation on its root.
     const second = new Context()
+    await second.plugin(PersistedSessionDataService)
+    await second.plugin(SessionProjectionRegistry)
     await second.plugin(SystemPrompt)
     await second.plugin(ToolRuntime)
-    await second.plugin(NativeToolExecutor)
+    await second.plugin(NativeToolRegistry)
     await expect(apply(second, stdioConfig)).resolves.toBeUndefined()
     await second.fiber.dispose()
   })
@@ -514,7 +500,8 @@ describe('server instruction limits', () => {
       assert(failure instanceof Error)
       assert(failure.cause instanceof Error)
       expect(failure.cause.message).toContain('server instructions exceed maxInstructionBytes')
-      expect(ctx.tools.schemas()).toEqual([])
+      expect(failure.cause).toMatchObject({ name: 'McpLocalError', code: 'MCP_INSTRUCTIONS_TOO_LARGE' })
+      expect(ctx.tools.getAll()).toEqual([])
     } finally {
       spy.mockRestore()
       await ctx.fiber.dispose()

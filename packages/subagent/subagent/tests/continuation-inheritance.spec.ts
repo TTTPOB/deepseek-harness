@@ -1,3 +1,4 @@
+import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
 /**
  * Continuable-child delegation policy: a fresh continuable start seeds the
  * parent's Auto identity, explicit sandbox override, and the pinned
@@ -7,19 +8,18 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, createUnpublishedSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import SandboxPolicyService, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import PermissionPresetService, { type PresetSpec } from '@deepseek-ai/dsh-permission-presets'
 import { subagentManager } from './manager-internals.ts'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -28,6 +28,7 @@ import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-a
 import SubagentRuntime from '../src/index.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 import { loadStoredSession } from './persistence-helpers.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 type Script = ConstructorParameters<typeof MockAdapter>[0]
 
@@ -38,47 +39,28 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-const permissionPresets = {
-  audit: { sandbox: 'read-only', approval: 'ask' },
-  edit: { sandbox: 'workspace-write', approval: 'ask' },
-  administer: { sandbox: 'danger-full-access', approval: 'never' },
-} satisfies Record<string, PresetSpec>
-
-/** Boot the continuable stack, optionally with the permission preset plugin. */
-async function setup(script: Script, { mode = 'workspace-write', withPresets = false }: {
-  mode?: PresetSpec['sandbox']
-  withPresets?: boolean
-} = {}) {
+/** Boot the continuable stack plus both policy services the manager consumes opportunistically. */
+async function setup(script: Script) {
   const ctx = new Context()
   contexts.push(ctx)
-  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await mountAgentLoopTestDependencies(ctx)
   const root = mkdtempSync(join(tmpdir(), 'dsh-continuation-inherit-'))
   roots.push(root)
   await ctx.plugin(JsonlSessionPersistence, { root })
-  await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: root })
+  await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: root })
   await ctx.plugin(ApprovalService)
-  if (withPresets) {
-    ctx.provide('shell', {
-      sandboxMode: mode,
-      resolve() { throw new Error('delegation policy tests do not execute shell commands') },
-      run() { throw new Error('delegation policy tests do not execute shell commands') },
-      start() { throw new Error('delegation policy tests do not execute shell commands') },
-    })
-    await ctx.plugin(PermissionPresetService, { presets: permissionPresets, defaultPreset: 'edit' })
-  }
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(TestSessionQuery)
+  await mountWorkingDirectoryFixture(ctx)
+  const memoryCtx = new Context()
+  contexts.push(memoryCtx)
+  await memoryCtx.plugin(MemorySessionDataService)
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
-  const adapter = new MockAdapter(script)
-  ctx.llm.registerAdapter(['mock'], adapter)
-  const workspace = join(root, 'workspace')
-  const outside = join(root, 'outside')
-  mkdirSync(workspace)
-  mkdirSync(outside)
-  const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' }, { cwd: workspace })
-  return { ctx, parent, adapter, outside }
+  ctx.llm.registerAdapter(['mock'], new MockAdapter(script))
+  const parent = await ctx.agentLoop.create(brandString<SessionId>('parent'), { provider: 'mock', model: 'mock' })
+  return { ctx, parent, memoryCtx }
 }
 
 function startSpec(parent: Agent, provider = 'spawn') {
@@ -101,152 +83,13 @@ function policyEvents(events: readonly SessionEvent[]) {
   return events.filter(event => event.type === 'sandbox/mode' || event.type === 'approval/policy')
 }
 
-function foldedSandboxMode(ctx: Context, id: SessionId, events: readonly SessionEvent[]): unknown {
-  return ctx.sandboxPolicy.overrideOf(Session.create(id, events)) ?? null
+async function foldedSandboxMode(memoryCtx: Context, ctx: Context, id: SessionId, events: readonly SessionEvent[]): Promise<unknown> {
+  return ctx.sandboxPolicy.overrideOf(await createUnpublishedSession(memoryCtx, { id, seed: events })) ?? null
 }
 
-function foldedApprovalPolicy(ctx: Context, id: SessionId, events: readonly SessionEvent[]): unknown {
-  return ctx.approval.overrideOf(Session.create(id, events))
+async function foldedApprovalPolicy(memoryCtx: Context, ctx: Context, id: SessionId, events: readonly SessionEvent[]): Promise<unknown> {
+  return ctx.approval.overrideOf(await createUnpublishedSession(memoryCtx, { id, seed: events }))
 }
-
-describe('requested delegation permission presets', () => {
-  it('rejects a preset above the captured parent override before publishing or starting a child', async () => {
-    const { ctx, parent, adapter } = await setup([], { mode: 'danger-full-access', withPresets: true })
-    const published: string[] = []
-    ctx.on('session/created', () => { published.push('session') })
-    ctx.on('agent/created', () => { published.push('agent') })
-    ctx.on('subagent/start', () => { published.push('activation') })
-
-    const starting = ctx.subagents.startActivation({
-      ...startSpec(parent), delivery: 'caller', permissionPreset: 'administer',
-    })
-    setSandboxMode(parent.session, 'danger-full-access')
-    const parentEvents = parent.session.snapshotEvents()
-
-    await expect(starting).rejects.toMatchObject({
-      code: 'PERMISSION_PRESET_EXCEEDS_PARENT',
-      message: expect.stringMatching(/"administer".*"danger-full-access".*"workspace-write"/),
-    })
-    expect(published).toEqual([])
-    expect(parent.session.snapshotEvents()).toEqual(parentEvents)
-    expect(adapter.requests).toEqual([])
-  })
-
-  it.each([
-    { mode: 'workspace-write', allowed: true },
-    { mode: 'read-only', allowed: false },
-  ] as const)('uses the deployment default $mode when the parent has no override', async ({ mode, allowed }) => {
-    const { ctx, parent } = await setup([textResponse('child done')], { mode })
-    // The real preset plugin pins an override at Agent creation. Supply just its
-    // catalog reader to exercise a parent with no explicit mode.
-    ctx.provide('permissionPresets', {
-      names: ['edit'],
-      resolve: () => permissionPresets.edit,
-    } as never)
-    expect(ctx.sandboxPolicy.overrideOf(parent.session)).toBeUndefined()
-
-    const starting = ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller', permissionPreset: 'edit' })
-    if (!allowed) {
-      await expect(starting).rejects.toMatchObject({
-        code: 'PERMISSION_PRESET_EXCEEDS_PARENT',
-        message: expect.stringMatching(/"edit".*"workspace-write".*"read-only"/),
-      })
-      return
-    }
-    const started = await starting
-    await started.result
-    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe(permissionPresets.edit.sandbox)
-  })
-
-  it.each([
-    { parentPreset: 'administer', childPreset: 'edit' },
-    { parentPreset: 'edit', childPreset: 'audit' },
-  ])('allows an outside cwd for $parentPreset delegating to $childPreset', async ({ parentPreset, childPreset }) => {
-    const { ctx, parent, outside } = await setup([textResponse('child done')], { withPresets: true })
-    ctx.permissionPresets.set(parent.session, parentPreset)
-
-    const started = await ctx.subagents.startActivation({
-      ...startSpec(parent), delivery: 'caller', permissionPreset: childPreset, cwd: outside,
-    })
-    expect((await started.result).stopReason).toBe('completed')
-  })
-
-  it('records only the configured sandbox, preset identity, and the child approval pin', async () => {
-    const { ctx, parent } = await setup([textResponse('child done')], { withPresets: true })
-    ctx.permissionPresets.set(parent.session, 'administer')
-
-    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller', permissionPreset: 'audit' })
-    await started.result
-    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
-
-    expect(loaded.events.filter(event =>
-      event.type === 'sandbox/mode' || event.type === 'approval/policy' || event.type === 'permission/preset',
-    )).toMatchObject([
-      { type: 'sandbox/mode', data: { mode: permissionPresets.audit.sandbox, source: 'delegation' } },
-      { type: 'approval/policy', data: { policy: 'never', source: 'delegation' } },
-      { type: 'permission/preset', data: { preset: 'audit' } },
-    ])
-    expect(foldedApprovalPolicy(ctx, started.childId, loaded.events)).toBe('never')
-  })
-
-  it.each(['missing', 'auto'])('rejects %s and lists only configured names even when Auto is live', async (permissionPreset) => {
-    const { ctx, parent } = await setup([], { withPresets: true })
-    ctx.permissionPresets.set(parent.session, 'administer')
-    ctx.permissionPresets.registerAuto(() => {})
-
-    await expect(ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller', permissionPreset })).rejects.toMatchObject({
-      code: 'INVALID_PERMISSION_PRESET',
-      message: `permission preset "${permissionPreset}" is not available for delegation (allowed: ${Object.keys(permissionPresets).join(', ')})`,
-    })
-  })
-
-  it('checks a grandchild preset against the fork child’s mode, not the inherited mode', async () => {
-    const { ctx, parent, adapter } = await setup([textResponse('parent turn'), 'hang', textResponse('grandchild done')], { withPresets: true })
-    ctx.permissionPresets.set(parent.session, 'administer')
-    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'parent work' }], source: { kind: 'user' } }))
-    await parent.whenIdle()
-
-    const started = await ctx.subagents.startActivation({ ...startSpec(parent, 'fork'), delivery: 'caller', permissionPreset: 'audit' })
-    try {
-      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(2) })
-      const fork = ctx.agents.get(started.childId)
-      if (fork === undefined) throw new Error('expected a live fork child')
-      expect(fork.session.inheritedEventCount).toBeGreaterThan(0)
-      expect(fork.session.snapshotEvents().filter(event => event.type === 'sandbox/mode').slice(-2)).toMatchObject([
-        { data: { mode: permissionPresets.administer.sandbox } },
-        { data: { mode: permissionPresets.audit.sandbox, source: 'delegation' } },
-      ])
-
-      await expect(ctx.subagents.startActivation({
-        ...startSpec(fork), delivery: 'caller', permissionPreset: 'edit',
-      })).rejects.toMatchObject({ code: 'PERMISSION_PRESET_EXCEEDS_PARENT' })
-      const grandchild = await ctx.subagents.startActivation({ ...startSpec(fork), delivery: 'caller', permissionPreset: 'audit' })
-      expect((await grandchild.result).stopReason).toBe('completed')
-    } finally {
-      await started.dispose()
-    }
-  })
-
-  it('rejects an explicit permission preset before starting an external backend', async () => {
-    const { ctx, parent } = await setup([], { withPresets: true })
-    const start = vi.fn(() => { throw new Error('unexpected provider startup') })
-    ctx.subagents.registerProvider({
-      name: 'external',
-      capabilities: { agentPreset: false, agentOptions: false, depthLimit: false, outputSchema: false },
-      inheritsParentContext: false,
-      start,
-    })
-
-    await expect(ctx.subagents.startActivation({
-      ...startSpec(parent, 'external'), delivery: 'caller', permissionPreset: 'audit',
-    })).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message: 'permission presets are not translated for external subagents',
-    })
-    expect(start).not.toHaveBeenCalled()
-  })
-})
 
 describe('continuable policy inheritance', () => {
   it.each(['auto', 'danger-full-access'] as const)(
@@ -318,7 +161,7 @@ describe('continuable policy inheritance', () => {
   })
 
   it('seeds the parent sandbox override and pins approval to never', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('child done')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('child done')])
     setSandboxMode(parent.session, 'danger-full-access')
     // No parent approval override: the child pin must not depend on one.
     expect(ctx.approval.overrideOf(parent.session)).toBeUndefined()
@@ -341,8 +184,8 @@ describe('continuable policy inheritance', () => {
       { type: 'approval/policy', data: { policy: 'never', source: 'delegation' } },
     ])
     // Durable: a reload folds the same effective policy.
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe('danger-full-access')
-    expect(foldedApprovalPolicy(ctx, started.childId, loaded.events)).toBe('never')
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBe('danger-full-access')
+    expect(await foldedApprovalPolicy(memoryCtx, ctx, started.childId, loaded.events)).toBe('never')
     expect(ctx.approval.overrideOf(parent.session)).toBeUndefined()
     const runtimeContext = loaded.events.find(
       (event): event is SessionEvent<'user/message'> => event.type === 'user/message'
@@ -355,7 +198,7 @@ describe('continuable policy inheritance', () => {
   })
 
   it('captures policy at delegation before asynchronous child creation', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('child done')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('child done')])
     setSandboxMode(parent.session, 'read-only')
 
     const starting = ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
@@ -367,11 +210,11 @@ describe('continuable policy inheritance', () => {
     await waitNoActivation(ctx, started.childId)
     const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
     expect(ctx.sandboxPolicy.overrideOf(parent.session)).toBe('danger-full-access')
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe('read-only')
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBe('read-only')
   })
 
   it('leaves an unswitched sandbox on the deployment default while still pinning approval', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('child done')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('child done')])
 
     const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
     await waitNoActivation(ctx, started.childId)
@@ -380,11 +223,11 @@ describe('continuable policy inheritance', () => {
     expect(policyEvents(loaded.events)).toMatchObject([
       { type: 'approval/policy', data: { policy: 'never', source: 'delegation' } },
     ])
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBeNull()
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBeNull()
   })
 
   it('pins approval after the fork prefix of an unswitched fork child', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('parent turn'), textResponse('forked child')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('parent turn'), textResponse('forked child')])
     parent.followup(createUserMessage({
       content: [{ type: 'text', text: 'parent work' }],
       source: { kind: 'user' },
@@ -399,11 +242,11 @@ describe('continuable policy inheritance', () => {
     expect(policyEvents(loaded.events)).toMatchObject([
       { type: 'approval/policy', data: { policy: 'never', source: 'delegation' } },
     ])
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBeNull()
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBeNull()
   })
 
   it('lets a later child-side switch win over the delegation snapshot', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('child done')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('child done')])
     setSandboxMode(parent.session, 'danger-full-access')
     let child: Agent | undefined
     ctx.on('agent/created', ({ agent }) => {
@@ -419,11 +262,11 @@ describe('continuable policy inheritance', () => {
 
     await waitNoActivation(ctx, started.childId)
     const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe('read-only')
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBe('read-only')
   })
 
   it('cold-resumes on the persisted snapshot without re-capturing the parent', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('first'), textResponse('after resume')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('first'), textResponse('after resume')])
     setSandboxMode(parent.session, 'read-only')
     const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
     await waitNoActivation(ctx, started.childId)
@@ -440,7 +283,7 @@ describe('continuable policy inheritance', () => {
     expect(loaded.events.filter(event => event.type === 'sandbox/mode')).toMatchObject([
       { data: { mode: 'read-only', source: 'delegation' } },
     ])
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe('read-only')
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBe('read-only')
     // The approval pin is seeded once at creation, never re-appended on resume.
     expect(loaded.events.filter(event => event.type === 'approval/policy')).toMatchObject([
       { data: { policy: 'never', source: 'delegation' } },
@@ -448,7 +291,7 @@ describe('continuable policy inheritance', () => {
   })
 
   it('places inherited events after a fork prefix so fresh policy wins stale seed state', { timeout: 20_000 }, async () => {
-    const { ctx, parent } = await setup([textResponse('parent turn'), textResponse('forked child')])
+    const { ctx, parent, memoryCtx } = await setup([textResponse('parent turn'), textResponse('forked child')])
     // The stale mode lands inside the completed turn the fork seed replays.
     setSandboxMode(parent.session, 'workspace-write')
     parent.followup(createUserMessage({
@@ -467,6 +310,6 @@ describe('continuable policy inheritance', () => {
       { data: { mode: 'workspace-write' } },
       { data: { mode: 'read-only', source: 'delegation' } },
     ])
-    expect(foldedSandboxMode(ctx, started.childId, loaded.events)).toBe('read-only')
+    expect(await foldedSandboxMode(memoryCtx, ctx, started.childId, loaded.events)).toBe('read-only')
   })
 })

@@ -35,10 +35,6 @@ const SAFE_SESSION_QUERY_FAILURES = {
     code: 'SESSION_QUERY_INDEX_FAILED',
     message: 'session search index is unavailable',
   },
-  SESSION_QUERY_INDEX_WARMING: {
-    code: 'SESSION_QUERY_INDEX_WARMING',
-    message: 'session search index is warming; retry shortly',
-  },
   SESSION_QUERY_INVALID_CONFIG: {
     code: 'SESSION_QUERY_TOOL_FAILED',
     message: 'session query operation failed',
@@ -57,11 +53,7 @@ const SAFE_SESSION_QUERY_FAILURES = {
   },
   SESSION_QUERY_INVALID_QUERY: {
     code: 'SESSION_QUERY_INVALID_QUERY',
-    message: 'session query was rejected; check quotes, parentheses, and OR operands',
-  },
-  SESSION_QUERY_EXCLUSION_ONLY: {
-    code: 'SESSION_QUERY_EXCLUSION_ONLY',
-    message: 'session query needs a positive term',
+    message: 'session query was rejected',
   },
   SESSION_QUERY_INVALID_LINEAGE: {
     code: 'SESSION_QUERY_INVALID_LINEAGE',

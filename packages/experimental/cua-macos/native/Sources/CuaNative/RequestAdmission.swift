@@ -4,10 +4,12 @@ import Foundation
 struct RequestParameters: Sendable {
     static let fields = NativeProtocol.fields
     let values: [String: JSONValue]
+    let usesAppKeyboard: Bool
     init(_ request: NativeRequest) throws {
         guard let values = request.params.object else { throw Self.invalid("params must be an object") }
         guard let allowed = Self.fields[request.method] else { throw NativeFailure(code: "UNSUPPORTED", message: "Unsupported native operation: \(request.method)") }
-        if ["typeText", "pressKey", "sendKeyEvent", "paste"].contains(request.method), values["windowId"] != nil {
+        usesAppKeyboard = ["typeText", "pressKey", "sendKeyEvent", "paste"].contains(request.method)
+        if usesAppKeyboard, values["windowId"] != nil {
             throw Self.invalid("macOS keyboard input follows application focus; use the App object")
         }
         guard Set(values.keys).isSubset(of: allowed) else { throw Self.invalid("Unknown operation parameter") }
@@ -22,6 +24,7 @@ struct RequestParameters: Sendable {
             }
         }
         self.values = values
+        if contains("windowId") { _ = try windowID() }
     }
     static func invalid(_ message: String) -> NativeFailure { NativeFailure(code: "INVALID_ARGUMENT", message: message) }
     func contains(_ key: String) -> Bool { values[key] != nil }
@@ -54,7 +57,13 @@ struct RequestParameters: Sendable {
         }
         return integer
     }
-    func windowID() throws -> UInt32 { UInt32(try integer("windowId", in: 1...Int(UInt32.max))) }
+    func windowID() throws -> UInt32 {
+        let text = try string("windowId")
+        guard let id = UInt32(text), id > 0, String(id) == text else {
+            throw Self.invalid("windowId must be a canonical decimal string in 1...\(UInt32.max)")
+        }
+        return id
+    }
     func optionalWindowID() throws -> UInt32? { contains("windowId") ? try windowID() : nil }
     /// Element ids are opaque strings on the wire; this helper accepts its decimal form and returns the snapshot index.
     func elementIdIndex() throws -> Int {

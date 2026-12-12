@@ -9,6 +9,9 @@
   ],
   "references": [
     {
+      "path": "../../util/brand"
+    },
+    {
       "path": "../../../vendor/cosmokit"
     },
     {
@@ -21,10 +24,10 @@
       "path": "../../core/session"
     },
     {
-      "path": "../../session/session-persistence"
+      "path": "../../core/session-store"
     },
     {
-      "path": "../../session/session-persistence-jsonl"
+      "path": "../../session/session-persistence"
     },
     {
       "path": "../session-query"

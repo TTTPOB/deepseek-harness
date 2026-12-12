@@ -1,24 +1,17 @@
 /** Shared live/prepared observations for Session page and lifecycle consumers. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { Session, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionId , SessionLogOffset as SessionLogOffsetType , SessionSeqCursor } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId , SessionLogOffset as SessionLogOffsetType , SessionSeqCursor } from '@deepseek-ai/dsh-session'
+import { SESSION_DATA_CORRUPT } from '@deepseek-ai/dsh-session-data'
+import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
   SessionPersistenceSnapshot,
 } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
-import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
-import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
-import { assertSessionHeadersCompatible } from './sources.ts'
-import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-format-catalog/message-projections'
-import { EventLogAnalysis, requireEvent } from './tracing.ts'
-import type { SessionCaptureReader } from './types.ts'
-import type { SessionSeq as SessionSeqType } from '@deepseek-ai/dsh-session'
-
-type PreparationMode = 'store' | 'canonical'
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
 export interface SessionObservation extends Disposable {
@@ -29,24 +22,28 @@ export interface SessionObservation extends Disposable {
   /** Exact fork-inherited event count paired with {@link header}. */
   readonly inheritedEventCount: SessionLogOffsetType
   /**
+   * Cold observations only: how many of {@link events} are stored, before the
+   * interrupted-turn repairs the read appended in memory. A live observation
+   * omits it; every live event is stored or drained before a sharing fork.
+   */
+  readonly persistedEventCount?: SessionLogOffsetType
+  /**
    * Immutable contiguous events at {@link cursor}. A live observation
    * materializes this array on first read, so a consumer that reads only the
    * header, cursor, or projections never copies the log.
+   * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
+   * Compute Session-derived data through its owning Projection state or read event payloads explicitly with `readEvents()`.
+   * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
    */
   readonly events: readonly SessionEvent[]
-  /**
-   * Borrow immutable events within this cut without materializing the complete live log.
-   * @param from - inclusive sequence offset.
-   * @param to - exclusive sequence offset, clamped to this observation's cut.
-   * @returns immutable events from the selected half-open range.
-   */
-  readEvents(from: SessionLogOffsetType, to: SessionLogOffsetType): readonly SessionEvent[]
   /** Last observed event seq, or -1 for an empty log. */
   readonly cursor: SessionSeqCursor
   /** Durable source revision for a cold prepared observation. */
   readonly revision?: SessionPersistenceRevision
   /** Exact projection baseline at {@link cursor}, when the registry is mounted. */
   readonly projections?: ProjectionSnapshot
+  /** Read-only data under this observation: a live Session's view, or the data a cold read opened. */
+  readonly data: ReadonlySessionData
   /**
    * Retain the same immutable cut for another Host owner.
    * @returns an independently disposable lease over this observation.
@@ -63,21 +60,18 @@ export interface SessionObservationOptions {
 }
 
 /**
- * One reusable cold observation: an unpublished restored Session plus the
- * exact balanced log it represents, valid while the producing persistence
- * instance still reports the same revision.
+ * One reusable cold observation: read-only data opened over the exact
+ * balanced log, valid while the producing persistence instance still reports
+ * the same revision.
  */
 interface PreparedEntry {
-  /** Public observations use store definitions; query projections use the canonical catalog. */
-  readonly mode: PreparationMode
-  /** Canonical analysis shares this entry's revision and eviction lifetime. */
-  readonly analysis?: EventLogAnalysis
+  readonly persistedEventCount: SessionLogOffsetType
   /** Stable service identity whose `stat` produced this revision; proxy references are not instance identities. */
   readonly persistenceIdentity: symbol
   /** Durable revision observed by `stat` immediately before the log read. */
   readonly revision: SessionPersistenceRevision
-  /** Unpublished Session restored from the balanced log; never entered into the store. */
-  readonly session: Session
+  /** Read-only data opened from the stored log; projection state for this entry is keyed by it. */
+  readonly data: ReadonlySessionData
   /** Immutable balanced log (stored events plus in-memory interrupted-turn closers). */
   readonly events: readonly SessionEvent[]
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
@@ -89,15 +83,13 @@ interface PreparedEntry {
  *
  * Cold reads are cached per session id, keyed by the persistence instance and
  * the `stat` revision observed before the log read: an unchanged revision
- * reuses the restored Session without re-reading the log. The cache is bounded
+ * reuses the opened data without re-reading the log. The cache is bounded
  * (least-recently-used unpinned entries are evicted past the capacity), and
  * entries pinned by active leases survive eviction and replacement — a lease's
  * cut stays valid for the lease lifetime even after a newer revision lands.
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
-  private liveAnalyses = new WeakMap<Session, EventLogAnalysis>()
-  private disposed = false
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
@@ -106,42 +98,7 @@ export class SessionObservationReader {
   constructor(
     private readonly ctx: Context,
     private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
-  ) {
-    ctx.on('session/disposed', (session) => { this.liveAnalyses.delete(session) })
-  }
-
-  /** Clear owned caches and prevent in-flight source resolution from repopulating them. */
-  dispose(): void {
-    this.disposed = true
-    this.cache.clear()
-    this.liveAnalyses = new WeakMap()
-  }
-
-  /**
-   * Resolve, capture, advance, and project a canonical cut without yielding after capture.
-   * The callback must return owned output; its lease is always released before resolution.
-   * @param sessionId - live-preferred source.
-   * @param project - synchronous final-output projector.
-   * @param signal - original corpus cancellation signal.
-   * @param targetSeq - optional trace target checked before canonical preparation.
-   * @returns detached projected output.
-   */
-  project<Value>(
-    sessionId: SessionId,
-    project: (observation: SessionObservation, analysis: EventLogAnalysis) => Value,
-    signal?: AbortSignal,
-    targetSeq?: SessionSeqType,
-  ): Promise<Value> {
-    return this.resolve(sessionId, { ...signal === undefined ? {} : { signal }, projectionMode: 'none' },
-      'canonical', (observation, _session, analysis) => {
-        const ready = analyzeObservation(observation, analysis ?? new EventLogAnalysis(sessionId))
-        return project(observation, ready)
-      }, targetSeq)
-  }
-
-  private assertActive(): void {
-    if (this.disposed) throw new Error('session observation reader is disposed')
-  }
+  ) {}
 
   /**
    * Observe one live-preferred Session and retain a cold preparation until disposal.
@@ -150,163 +107,67 @@ export class SessionObservationReader {
    * @returns one exact immutable observation.
    * @throws {@link SessionQueryError} with code `SESSION_QUERY_CORRUPT_SESSION` when live or prepared projection computation fails.
    */
-  read(sessionId: SessionId, options: SessionObservationOptions = {}): Promise<SessionObservation> {
-    return this.resolve(sessionId, options, 'store', observation => observation)
-  }
-
-  /**
-   * Inspect domain-owned state without publishing a prepared Session.
-   * @param sessionId - logical Session identity.
-   * @param read - synchronous getter returning detached data.
-   * @param signal - cancellation of preparation.
-   * @returns the getter's detached value.
-   */
-  inspect<T>(sessionId: SessionId, read: (session: Session) => T, signal?: AbortSignal): Promise<T> {
-    return this.resolve(sessionId, { projectionMode: 'none', ...signal === undefined ? {} : { signal } },
-      'store', (observation, session) => {
-        try {
-          signal?.throwIfAborted()
-          return read(session)
-        } finally {
-          observation[Symbol.dispose]()
-        }
-      })
-  }
-
-  /**
-   * Sample the selected store Session synchronously and release its observation.
-   * @param sessionId - live-preferred Session identity.
-   * @param capture - synchronous reader returning independently owned output.
-   * @param options - cancellation and projection selection.
-   * @returns captured output after releasing the observation lease.
-   */
-  capture<Value>(
+  async read(
     sessionId: SessionId,
-    capture: (session: SessionCaptureReader, observation: SessionObservation) =>
-      Value & (Value extends PromiseLike<unknown> ? never : unknown),
     options: SessionObservationOptions = {},
-  ): Promise<Value> {
-    return this.resolve(sessionId, options, 'store', (observation, session) => {
-      try {
-        return capture(session, observation)
-      } finally {
-        observation[Symbol.dispose]()
-      }
-    })
-  }
-
-  private async resolve<Value>(
-    sessionId: SessionId,
-    options: SessionObservationOptions,
-    mode: PreparationMode,
-    consume: (observation: SessionObservation, session: Session, analysis?: EventLogAnalysis) => Value,
-    targetSeq?: SessionSeqType,
-  ): Promise<Value> {
+  ): Promise<SessionObservation> {
     const { signal, projectionMode = 'all' } = options
     for (;;) {
-      this.assertActive()
-      throwIfAborted(signal, mode)
+      throwIfObservationAborted(signal)
       const live = this.ctx.sessions.get(sessionId)
-      if (live !== undefined) return this.consumeLive(live, projectionMode, mode, consume, targetSeq)
+      if (live !== undefined) return this.live(live, projectionMode)
       const persistence = this.ctx.get('sessionPersistence')
       if (persistence === undefined) throw notFound(sessionId)
 
-      const snapshot = await this.statSource(persistence, sessionId, signal, mode)
-      this.assertActive()
+      const snapshot = await this.statSource(persistence, sessionId, signal)
       const attachedDuringStat = this.ctx.sessions.get(sessionId)
-      if (mode === 'store' && attachedDuringStat !== undefined) {
-        return this.consumeLive(attachedDuringStat, projectionMode, mode, consume, targetSeq)
+      if (attachedDuringStat !== undefined) {
+        return this.live(attachedDuringStat, projectionMode)
       }
-      let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision, mode)
-      if (entry !== undefined && attachedDuringStat !== undefined) {
-        return this.consumeLive(attachedDuringStat, projectionMode, mode, consume, targetSeq)
-      }
+      let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
       if (entry === undefined) {
-        const loaded = await this.loadSource(persistence, sessionId, signal, mode)
-        this.assertActive()
-        throwIfAborted(signal, mode)
-        const attached = this.ctx.sessions.get(sessionId)
-        if (attached !== undefined) return this.consumeLive(attached, projectionMode, mode, consume, targetSeq)
-        assertSessionHeadersCompatible(snapshot.header, loaded.header)
-        // Canonical errors precede restore validation; a missing trace target
-        // precedes both. Restore still validates envelopes, data, and headers.
-        const seed = loaded.events
-        let analysis: EventLogAnalysis | undefined
-        if (mode === 'canonical') {
-          if (targetSeq !== undefined) requireEvent(sessionId, seed, targetSeq)
-          analysis = new EventLogAnalysis(sessionId)
-          analysis.append(seed)
-        }
-        let session: Session
+        let data: ReadonlySessionData
         try {
-          session = mode === 'canonical'
-            ? Session.fromRestore(sessionId, seed, structuredClone(loaded.header),
-              loaded.inheritedEventCount, loaded.eventState, currentSessionMessageProjections)
-            : this.ctx.sessions.prepare(sessionId, {
-              seed, meta: structuredClone(loaded.header),
-              inheritedEventCount: loaded.inheritedEventCount, eventState: loaded.eventState,
-            })
+          data = await this.loadSource(sessionId, signal)
         } catch (error: unknown) {
-          if (mode === 'store' && this.ctx.sessions.get(sessionId) !== undefined) continue
+          if (!hasCode(error, SESSION_DATA_CORRUPT)) throw error
+          // A live owner that attached meanwhile is the fresher source, so
+          // retry the live path. Otherwise the stored log failed restore validation.
+          if (this.ctx.sessions.get(sessionId) !== undefined) continue
           throw new SessionQueryError(
-            'stored session "' + sessionId + '" is corrupt: ' + errorMessage(error),
-            'SESSION_QUERY_CORRUPT_SESSION', { cause: error },
+            `stored session "${sessionId}" is corrupt: ${error.message}`,
+            'SESSION_QUERY_CORRUPT_SESSION',
+            { cause: error.cause },
           )
         }
+        throwIfObservationAborted(signal)
+        const attached = this.ctx.sessions.get(sessionId)
+        if (attached !== undefined) return this.live(attached, projectionMode)
         entry = {
-          mode, persistenceIdentity: persistence.identity, revision: snapshot.revision,
-          session, events: Object.freeze(seed), refs: 0,
-          ...analysis === undefined ? {} : { analysis },
+          persistedEventCount: data.persistedEventCount ?? data.seq,
+          persistenceIdentity: persistence.identity,
+          revision: snapshot.revision,
+          data,
+          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+          events: data.snapshotEvents(),
+          refs: 0,
         }
         this.store(sessionId, entry)
       }
-      if (mode === 'canonical' && targetSeq !== undefined) requireEvent(sessionId, entry.events, targetSeq)
+
       let projections: ProjectionSnapshot | undefined
       try {
         projections = projectionMode === 'none' ? undefined : this.preparedProjections(entry)
+        // A unit stopped by a failed transition fails the read as its own fold did.
+        if (projections !== undefined && 'error' in projections) throw projections.error
       } catch (error: unknown) {
         throw new SessionQueryError(
-          'failed to project session "' + sessionId + '": ' + errorMessage(error),
-          'SESSION_QUERY_CORRUPT_SESSION', { cause: error },
+          `failed to project session "${sessionId}": ${errorMessage(error)}`,
+          'SESSION_QUERY_CORRUPT_SESSION',
+          { cause: error },
         )
       }
-      const observation = this.preparedLease(sessionId, entry, projections)
-      if (mode === 'store') return consume(observation, entry.session)
-      try {
-        return consume(observation, entry.session, entry.analysis)
-      } finally {
-        observation[Symbol.dispose]()
-      }
-    }
-  }
-
-  private consumeLive<Value>(
-    session: Session,
-    projectionMode: NonNullable<SessionObservationOptions['projectionMode']>,
-    mode: PreparationMode,
-    consume: (observation: SessionObservation, session: Session, analysis?: EventLogAnalysis) => Value,
-    targetSeq: SessionSeqType | undefined,
-  ): Value {
-    const observation = this.live(session, projectionMode)
-    if (mode === 'store') return consume(observation, session)
-    try {
-      if (targetSeq !== undefined) {
-        const target = observation.readEvents(SessionLogOffset(targetSeq), SessionLogOffset(targetSeq + 1))[0]
-        if (target === undefined || target.seq !== targetSeq) {
-          throw new SessionQueryError(
-            'session "' + session.id + '" has no event at seq ' + targetSeq,
-            'SESSION_QUERY_EVENT_NOT_FOUND',
-          )
-        }
-      }
-      let analysis = this.liveAnalyses.get(session)
-      if (analysis === undefined) {
-        analysis = new EventLogAnalysis(session.id)
-        this.liveAnalyses.set(session, analysis)
-      }
-      return consume(observation, session, analysis)
-    } finally {
-      observation[Symbol.dispose]()
+      return this.preparedLease(sessionId, entry, projections)
     }
   }
 
@@ -315,18 +176,17 @@ export class SessionObservationReader {
     persistence: SessionPersistence,
     sessionId: SessionId,
     signal: AbortSignal | undefined,
-    mode: PreparationMode,
   ): Promise<SessionPersistenceSnapshot> {
     let snapshot: SessionPersistenceSnapshot | undefined
     try {
       snapshot = await persistence.stat(sessionId, signal === undefined ? undefined : { signal })
     } catch (error: unknown) {
-      throwIfAborted(signal, mode)
-      throw mode === 'store' ? mapPersistenceFailure(sessionId, error) : mapCorpusFailure(sessionId, error, 'stat')
+      throwIfObservationAborted(signal)
+      throw mapPersistenceFailure(sessionId, error)
     }
-    throwIfAborted(signal, mode)
+    throwIfObservationAborted(signal)
     if (snapshot === undefined) throw notFound(sessionId)
-    if (mode === 'store' && snapshot.header.id !== sessionId) {
+    if (snapshot.header.id !== sessionId) {
       throw new SessionQueryError(
         `session persistence returned "${snapshot.header.id}" for "${sessionId}"`,
         'SESSION_QUERY_SOURCE_CONFLICT',
@@ -335,18 +195,23 @@ export class SessionObservationReader {
     return snapshot
   }
 
-  /** Read the complete balanced cold log, mapping backend failures to the query taxonomy. */
+  /** Open the complete balanced cold log for reading, mapping backend failures to the query taxonomy; validation failures pass through. */
   private async loadSource(
-    persistence: SessionPersistence,
     sessionId: SessionId,
     signal: AbortSignal | undefined,
-    mode: PreparationMode,
-  ): Promise<ColdSessionLog> {
+  ): Promise<ReadonlySessionData> {
+    const service = this.ctx.get('sessionData')
+    if (service === undefined) {
+      throw new SessionQueryError(
+        `failed to observe session "${sessionId}": no SessionData provider is mounted`,
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+      )
+    }
     try {
-      return await readColdSessionLog(persistence, sessionId, signal)
+      return await service.open(sessionId, { mode: 'read', ...signal === undefined ? {} : { signal } })
     } catch (error: unknown) {
-      throwIfAborted(signal, mode)
-      throw mode === 'store' ? mapPersistenceFailure(sessionId, error) : mapCorpusFailure(sessionId, error, 'read')
+      throwIfObservationAborted(signal)
+      throw hasCode(error, SESSION_DATA_CORRUPT) ? error : mapPersistenceFailure(sessionId, error)
     }
   }
 
@@ -355,11 +220,9 @@ export class SessionObservationReader {
     persistenceIdentity: symbol,
     sessionId: SessionId,
     revision: SessionPersistenceRevision,
-    mode: PreparationMode,
   ): PreparedEntry | undefined {
     const cached = this.cache.get(sessionId)
-    if (cached === undefined || cached.persistenceIdentity !== persistenceIdentity
-      || cached.revision !== revision || cached.mode !== mode) {
+    if (cached === undefined || cached.persistenceIdentity !== persistenceIdentity || cached.revision !== revision) {
       return undefined
     }
     this.cache.delete(sessionId)
@@ -402,13 +265,15 @@ export class SessionObservationReader {
       let disposed = false
       return {
         source: 'prepared',
-        header: entry.session.header,
-        inheritedEventCount: entry.session.inheritedEventCount,
+        header: entry.data.header,
+        inheritedEventCount: entry.data.inheritedEventCount,
+        persistedEventCount: entry.persistedEventCount,
+        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
         events: entry.events,
-        readEvents: (from, to) => Object.freeze(entry.events.slice(from, to)),
         cursor: entry.events.at(-1)?.seq ?? -1,
         revision: entry.revision,
         ...projections === undefined ? {} : { projections },
+        data: entry.data,
         retain: () => {
           if (disposed) throw new Error(`session observation "${sessionId}" is disposed`)
           entry.refs += 1
@@ -437,7 +302,9 @@ export class SessionObservationReader {
     try {
       projections = projectionMode === 'none'
         ? undefined
-        : this.ctx.get('sessionProjections')?.snapshot(session)
+        : this.ctx.get('sessionProjections')?.getProjections(session)
+      // A unit stopped by a failed transition fails the read as its own fold did.
+      if (projections !== undefined && 'error' in projections) throw projections.error
     } catch (error: unknown) {
       throw new SessionQueryError(
         `failed to project session "${session.id}": ${errorMessage(error)}`,
@@ -445,23 +312,21 @@ export class SessionObservationReader {
         { cause: error },
       )
     }
-    const readEvents = (from: SessionLogOffsetType, to: SessionLogOffsetType): readonly SessionEvent[] => {
-      // oxlint-disable-next-line typescript/no-deprecated -- Observation range adapter owns the existing synchronous Session read.
-      return session.snapshotEvents(from, SessionLogOffset(Math.min(to, seq)))
-    }
     const lease = (): SessionObservation => {
       let disposed = false
       return {
         source: 'live',
         header: session.header,
         inheritedEventCount: session.inheritedEventCount,
+        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
         get events() {
-          materialized ??= readEvents(SessionLogOffset(0), seq)
+          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+          materialized ??= session.snapshotEvents(SessionLogOffset(0), seq)
           return materialized
         },
-        readEvents,
         cursor: seq === 0 ? -1 : SessionSeq(seq - 1),
         ...projections === undefined ? {} : { projections },
+        data: session.readonlyView(),
         retain: () => {
           if (disposed) throw new Error(`session observation "${session.id}" is disposed`)
           return lease()
@@ -473,51 +338,16 @@ export class SessionObservationReader {
   }
 
   private preparedProjections(entry: PreparedEntry): ProjectionSnapshot | undefined {
-    const registry = this.ctx.get('sessionProjections')
-    if (registry === undefined) return undefined
-    const cache = this.ctx.get('sessionProjectionCache')
-    return cache === undefined
-      ? registry.hydrate(entry.session, {}, entry.events, SessionLogOffset(0))
-      : cache.hydratePrepared(entry.session, entry.events)
+    return this.ctx.get('sessionProjections')?.getProjections(entry.data)
   }
 }
 
-/**
- * Advance shared analysis to a lease cut, rebuilding an older prefix temporarily.
- * @param observation - retained exact prefix; events are borrowed without payload copies.
- * @param analysis - analysis owned by the source, possibly newer than this lease.
- * @returns analysis of exactly this cut; an older rebuild is not retained by the owner.
- */
-export function analyzeObservation(observation: SessionObservation, analysis: EventLogAnalysis): EventLogAnalysis {
-  const cut = observation.cursor + 1
-  const selected = analysis.processed > cut ? new EventLogAnalysis(observation.header.id) : analysis
-  selected.append(observation.readEvents(SessionLogOffset(selected.processed), SessionLogOffset(cut)))
-  return selected
-}
-
-function throwIfAborted(signal: AbortSignal | undefined, mode: PreparationMode): void {
-  if (mode === 'canonical') {
-    signal?.throwIfAborted()
-    return
-  }
+function throwIfObservationAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted !== true) return
   throw new SessionQueryError(
     'session observation was aborted',
     'SESSION_QUERY_ABORTED',
     { cause: signal.reason },
-  )
-}
-
-function mapCorpusFailure(sessionId: SessionId, error: unknown, operation: 'stat' | 'read'): SessionQueryError {
-  if (operation === 'read' && hasErrorName(error, 'SessionPersistenceCorruptionError')) {
-    return new SessionQueryError(
-      'stored session "' + sessionId + '" is corrupt: ' + errorMessage(error),
-      'SESSION_QUERY_CORRUPT_SESSION', { cause: error },
-    )
-  }
-  return new SessionQueryError(
-    'failed to ' + operation + ' stored session "' + sessionId + '": ' + errorMessage(error),
-    'SESSION_QUERY_PERSISTENCE_FAILED', { cause: error },
   )
 }
 
@@ -547,6 +377,10 @@ function notFound(sessionId: SessionId, cause?: unknown): SessionQueryError {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'unknown error'
+}
+
+function hasCode(error: unknown, code: string): error is Error & { readonly code: string } {
+  return error instanceof Error && 'code' in error && error.code === code
 }
 
 function hasErrorName(error: unknown, name: string): error is Error {

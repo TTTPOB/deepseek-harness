@@ -74,6 +74,7 @@ private func wrappedAXError(_ code: AXError) throws -> AXValue {
             Issue.record("Batch attribute accepted an accessibility failure")
         } catch let error as NativeFailure {
             #expect(error.code == (code == .apiDisabled ? "PERMISSION_DENIED" : "NATIVE_ERROR"))
+            #expect(error.attribute == "AXTitle")
             #expect(error.accessibilityError == code.rawValue)
             #expect(error.message.contains("AXTitle"))
             #expect(error.message.contains(String(code.rawValue)))
@@ -81,21 +82,29 @@ private func wrappedAXError(_ code: AXError) throws -> AXValue {
     }
 }
 
-@Test func invalidElementsInvalidateObservationsWithoutWeakeningInputOrOtherErrors() {
+@Test func observationFailuresPreserveNativeDetailsWithoutReclassifyingInputOrStaleSnapshots() {
     let access = AXAccess(timeout: 1, cancellation: CancellationLatch())
-    let stale = access.failure(.invalidUIElement, "read AXRole")
-    #expect(stale.code == "NATIVE_ERROR")
-    #expect(AXWorker.observationFailure(stale).code == "STALE_SNAPSHOT")
-    for code in [AXError.apiDisabled, .cannotComplete, .failure, .illegalArgument] {
+    for (error, attribute) in [(AXError.invalidUIElement, "AXRole"), (.cannotComplete, "AXChildren")] {
+        let original = access.failure(error, "read \(attribute)", attribute: attribute)
+        #expect(original.code == "NATIVE_ERROR")
+        let observed = AXWorker.observationFailure(original)
+        #expect(observed.code == "AX_OBSERVATION_UNAVAILABLE")
+        #expect(observed.message.contains("read \(attribute) failed with error \(error.rawValue)"))
+        #expect(observed.accessibilityError == error.rawValue)
+        #expect(observed.attribute == attribute)
+    }
+    for code in [AXError.apiDisabled, .failure, .illegalArgument] {
         let original = access.failure(code, "read AXRole")
         let observed = AXWorker.observationFailure(original)
         #expect(observed.code == original.code)
         #expect(observed.message == original.message)
         #expect(observed.accessibilityError == code.rawValue)
     }
-    let other = NativeFailure(code: "NATIVE_ERROR", message: "Unrelated failure with -25202 in text")
-    #expect(AXWorker.observationFailure(other).code == other.code)
-    #expect(AXWorker.observationFailure(other).message == other.message)
+    for other in [NativeFailure(code: "NATIVE_ERROR", message: "Unrelated failure with -25202 in text"),
+                  NativeFailure(code: "STALE_SNAPSHOT", message: "Snapshot expired; read fresh getAccessibilityTree")] {
+        #expect(AXWorker.observationFailure(other).code == other.code)
+        #expect(AXWorker.observationFailure(other).message == other.message)
+    }
 }
 
 @Test func batchRejectsSuccessEncodedAsAnAttributeError() throws {
@@ -107,13 +116,15 @@ private func wrappedAXError(_ code: AXError) throws -> AXValue {
 
 @Test func nodeRoleAndMetadataUseTheSameBatchWithoutFallbackReads() throws {
     let access = AXAccess(timeout: 1, cancellation: CancellationLatch())
-    let observation = try access.nodeObservation(attributes: ["AXRole": "AXWindow" as CFString, "AXTitle": "Window" as CFString]) { name in
+    let attributes: [String: CFTypeRef] = ["AXRole": "AXWindow" as CFString, "AXTitle": "Window" as CFString, "AXEnabled": kCFBooleanTrue]
+    let observation = try access.nodeObservation(attributes: attributes) { name in
         Issue.record("Unexpected fallback read: \(name)")
         return nil
     }
     let (role, attribute) = (observation.role, observation.attribute)
     #expect(role == "AXWindow")
     #expect(CFEqual(try #require(try attribute("AXTitle")), "Window" as CFString))
+    #expect(try observation.boolean("AXEnabled") == true)
 }
 
 @Test(arguments: ["AXGroup", "AXScrollArea"])
@@ -147,6 +158,26 @@ func consumedContainerMetadataPreservesStaleAndCommunicationErrors(role: String)
     #expect(reads == ["AXRole", "AXTitle"])
 }
 
+@Test(arguments: ["AXEnabled", "AXSelected", "AXFocused", "AXExpanded"])
+func numericBatchFlagsUseTheIndividualBoolean(_ name: String) throws {
+    let access = AXAccess(timeout: 1, cancellation: CancellationLatch())
+    let attributes: [String: CFTypeRef] = ["AXRole": "AXGroup" as CFString, name: NSNumber(value: 1)]
+    let observation = try access.nodeObservation(attributes: attributes) { requested in
+        #expect(requested == name)
+        return kCFBooleanFalse
+    }
+    #expect(try observation.boolean(name) == false)
+}
+
+@Test func individualReadOfNumericBatchFlagPreservesAbsenceAndInvalidTypes() throws {
+    let access = AXAccess(timeout: 1, cancellation: CancellationLatch())
+    let attributes: [String: CFTypeRef] = ["AXRole": "AXGroup" as CFString, "AXEnabled": NSNumber(value: 1)]
+    let missing = try access.nodeObservation(attributes: attributes) { _ in nil }
+    #expect(try missing.boolean("AXEnabled") == nil)
+    let invalid = try access.nodeObservation(attributes: attributes) { _ in NSNumber(value: 1) }
+    #expect(throws: NativeFailure.self) { try invalid.boolean("AXEnabled") }
+}
+
 @Test func nodeRoleAbsenceAndTypeErrorsRetainTheirMeaning() throws {
     let access = AXAccess(timeout: 1, cancellation: CancellationLatch())
     for missing in [NSNull() as CFTypeRef, try wrappedAXError(.noValue)] {
@@ -175,7 +206,7 @@ func consumedContainerMetadataPreservesStaleAndCommunicationErrors(role: String)
             } catch let error as NativeFailure {
                 #expect(error.accessibilityError == code.rawValue)
                 #expect(error.code == (code == .apiDisabled ? "PERMISSION_DENIED" : "NATIVE_ERROR"))
-                if code == .invalidUIElement { #expect(AXWorker.observationFailure(error).code == "STALE_SNAPSHOT") }
+                if code == .invalidUIElement { #expect(AXWorker.observationFailure(error).code == "AX_OBSERVATION_UNAVAILABLE") }
             }
         }
     }

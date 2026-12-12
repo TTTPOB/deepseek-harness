@@ -18,6 +18,9 @@
           "type": "object",
           "properties": {},
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -41,6 +44,9 @@
           "type": "object",
           "properties": {},
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -64,9 +70,10 @@
           "type": "object",
           "properties": {
             "query": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "maxAppMatches": {
               "type": "integer",
@@ -79,6 +86,9 @@
             "maxAppMatches"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -110,6 +120,43 @@
             "selector"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "const": "launchApp"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "appHandle": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "appHandle"
+          ],
+          "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -141,6 +188,9 @@
             "appHandle"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -168,15 +218,17 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [
             "appHandle"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -208,6 +260,9 @@
             "appHandle"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -235,9 +290,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "includeMenus": {
               "description": "Expand menu contents; omitted or false shows menu-bar entries only.",
@@ -245,6 +299,10 @@
             },
             "details": {
               "description": "Include identifiers, global native bounds and complete action names.",
+              "type": "boolean"
+            },
+            "showDiff": {
+              "description": "Request changes since the previous comparable tree. Omit or pass false to request the full tree.",
               "type": "boolean"
             },
             "maxElements": {
@@ -264,6 +322,9 @@
             "maxDepth"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -291,9 +352,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "snapshotId": {
               "type": "string",
@@ -311,6 +371,43 @@
             "elementId"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "const": "getActionSchema"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -338,9 +435,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "snapshotId": {
               "type": "string",
@@ -366,6 +462,9 @@
             "action"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -427,9 +526,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "snapshotId": {
               "type": "string",
@@ -447,6 +545,69 @@
             "elementId"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "const": "toggleMouse"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "appHandle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "windowId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mouseButton": {
+              "type": "string",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ]
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "down",
+                "up"
+              ]
+            },
+            "useSystemInput": {
+              "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "appHandle",
+            "windowId",
+            "mouseButton",
+            "direction"
+          ],
+          "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -476,9 +637,8 @@
                   "minLength": 1
                 },
                 "windowId": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 4294967295
+                  "type": "string",
+                  "minLength": 1
                 },
                 "snapshotId": {
                   "type": "string",
@@ -489,7 +649,8 @@
                   "minLength": 1,
                   "description": "Opaque string defined by the platform provider, valid for at least the lifetime of one snapshot."
                 },
-                "useSystemPointer": {
+                "useSystemInput": {
+                  "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
                   "type": "boolean"
                 }
               },
@@ -508,9 +669,8 @@
                   "minLength": 1
                 },
                 "windowId": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 4294967295
+                  "type": "string",
+                  "minLength": 1
                 },
                 "snapshotId": {
                   "type": "string",
@@ -524,7 +684,8 @@
                   "type": "number",
                   "minimum": 0
                 },
-                "useSystemPointer": {
+                "useSystemInput": {
+                  "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
                   "type": "boolean"
                 }
               },
@@ -537,6 +698,9 @@
               "additionalProperties": false
             }
           ]
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -566,9 +730,8 @@
                   "minLength": 1
                 },
                 "windowId": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 4294967295
+                  "type": "string",
+                  "minLength": 1
                 },
                 "snapshotId": {
                   "type": "string",
@@ -594,8 +757,11 @@
                     "enum": [
                       "command",
                       "control",
+                      "ctrl",
                       "option",
+                      "alt",
                       "shift",
+                      "win",
                       "fn"
                     ]
                   }
@@ -617,6 +783,10 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "useSystemInput": {
+                  "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -634,9 +804,8 @@
                   "minLength": 1
                 },
                 "windowId": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 4294967295
+                  "type": "string",
+                  "minLength": 1
                 },
                 "snapshotId": {
                   "type": "string",
@@ -665,8 +834,11 @@
                     "enum": [
                       "command",
                       "control",
+                      "ctrl",
                       "option",
+                      "alt",
                       "shift",
+                      "win",
                       "fn"
                     ]
                   }
@@ -688,6 +860,10 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "useSystemInput": {
+                  "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -699,6 +875,9 @@
               "additionalProperties": false
             }
           ]
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -726,9 +905,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "snapshotId": {
               "type": "string",
@@ -750,6 +928,9 @@
             "value"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -811,9 +992,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "snapshotId": {
               "type": "string",
@@ -850,6 +1030,9 @@
             "text"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -877,9 +1060,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "text": {
               "type": "string"
@@ -890,6 +1072,9 @@
             "text"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -917,9 +1102,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "text": {
               "type": "string"
@@ -961,6 +1145,9 @@
             "maxDepth"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -987,10 +1174,13 @@
               "type": "string",
               "minLength": 1
             },
+            "useSystemInput": {
+              "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
+              "type": "boolean"
+            },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "key": {
               "type": "string",
@@ -1008,6 +1198,9 @@
             "key"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1034,10 +1227,13 @@
               "type": "string",
               "minLength": 1
             },
+            "useSystemInput": {
+              "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
+              "type": "boolean"
+            },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "key": {
               "type": "string",
@@ -1049,19 +1245,17 @@
                 "down",
                 "up"
               ]
-            },
-            "runId": {
-              "type": "string",
-              "minLength": 1
             }
           },
           "required": [
             "appHandle",
             "key",
-            "direction",
-            "runId"
+            "direction"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1089,9 +1283,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "snapshotId": {
               "type": "string",
@@ -1125,6 +1318,9 @@
             "deltaLinesY"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1152,9 +1348,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             },
             "mouseButton": {
               "type": "string",
@@ -1171,8 +1366,11 @@
                 "enum": [
                   "command",
                   "control",
+                  "ctrl",
                   "option",
+                  "alt",
                   "shift",
+                  "win",
                   "fn"
                 ]
               }
@@ -1197,6 +1395,10 @@
               "type": "number",
               "minimum": 0
             },
+            "useSystemInput": {
+              "description": "True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.",
+              "type": "boolean"
+            },
             "durationMs": {
               "type": "integer",
               "minimum": 1,
@@ -1219,6 +1421,9 @@
             "steps"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1246,9 +1451,8 @@
               "minLength": 1
             },
             "windowId": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 4294967295
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [
@@ -1256,37 +1460,9 @@
             "windowId"
           ],
           "additionalProperties": false
-        }
-      },
-      "required": [
-        "id",
-        "method",
-        "params"
-      ],
-      "additionalProperties": false
-    },
-    {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
         },
-        "method": {
-          "type": "string",
-          "const": "launchApp"
-        },
-        "params": {
-          "type": "object",
-          "properties": {
-            "appHandle": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "appHandle"
-          ],
-          "additionalProperties": false
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1310,6 +1486,9 @@
           "type": "object",
           "properties": {},
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1344,6 +1523,9 @@
             "paths"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1409,6 +1591,9 @@
             "pollIntervalMs"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1448,6 +1633,9 @@
             "settingsMessage"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1465,20 +1653,111 @@
         },
         "method": {
           "type": "string",
-          "const": "releaseHeldKeys"
+          "const": "getHeldInputs"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "const": "releaseHeldInputs"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "const": "takeWindowActivity"
         },
         "params": {
           "type": "object",
           "properties": {
-            "runId": {
+            "readKey": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string",
+          "const": "startCompanion"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "app-cast"
+            },
+            "socket": {
               "type": "string",
               "minLength": 1
             }
           },
           "required": [
-            "runId"
+            "kind",
+            "socket"
           ],
           "additionalProperties": false
+        },
+        "prepare": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-system-prompt'
+import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 // Type-only: make `ctx.get('sandboxPolicy')`, `ctx.get('approval')`, and
 // `ctx.get('permissionPresets')` resolve to their services when composed — delegation consumes them
@@ -28,10 +28,10 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { delegationDepthOf } from './depth.ts'
 import { SubagentError } from './error.ts'
 
-/** Thrown when starting a child would exceed the requested depth cap. */
-export class SubagentDepthError extends Error {
+/** Thrown when starting a child would exceed the requested depth cap; `code` is `DEPTH_EXCEEDED`. */
+export class SubagentDepthError extends SubagentError {
   constructor(public readonly attemptedDepth: number, public readonly maxDepth: number) {
-    super(`subagent depth ${attemptedDepth} exceeds maxDepth ${maxDepth}`)
+    super(`subagent depth ${attemptedDepth} exceeds maxDepth ${maxDepth}`, 'DEPTH_EXCEEDED')
     this.name = 'SubagentDepthError'
   }
 }
@@ -44,12 +44,12 @@ export class SubagentDepthError extends Error {
  * @param maxDepth - optional absolute cap the resolved depth must not exceed.
  * @returns the child's non-negative safe-integer depth.
  * @throws {SubagentDepthError} when the resolved depth exceeds `maxDepth`.
- * @throws {RangeError} when the resolved depth leaves the safe-integer range.
+ * @throws {SubagentError} `INVALID_DEPTH` when the resolved depth leaves the safe-integer range.
  */
 export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): number {
   const childDepth = delegationDepthOf(parent) + 1
   if (!Number.isSafeInteger(childDepth)) {
-    throw new RangeError('subagent child depth exceeds the safe-integer range')
+    throw new SubagentError('subagent child depth exceeds the safe-integer range', 'INVALID_DEPTH')
   }
   if (maxDepth !== undefined && childDepth > maxDepth) {
     throw new SubagentDepthError(childDepth, maxDepth)
@@ -58,15 +58,13 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
 }
 
 /**
- * Resolve the parent values inherited by a child. The Agent's current model
- * selection owns provider, model, and reasoning effort, including selections
- * made before a request. Creation options retain the output-token limit.
+ * Capture the parent's current model choice and configured output controls.
+ * A recorded choice applies even before the parent uses it in a request;
+ * adapter-defaulted effort remains unselected.
  * @param parent - delegating parent Agent.
  * @returns detached Agent options for child-option merging.
  */
 export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
-  const requestConfig = parent.model.current()
-  if (requestConfig === undefined) return { ...parent.options }
   const {
     provider: _createdProvider,
     model: _createdModel,
@@ -75,11 +73,7 @@ export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
   } = parent.options
   return {
     ...createdOptions,
-    provider: requestConfig.provider,
-    model: requestConfig.model,
-    ...requestConfig.reasoningEffort === undefined
-      ? {}
-      : { reasoningEffort: requestConfig.reasoningEffort },
+    ...parent.model.current(),
   }
 }
 
@@ -118,34 +112,29 @@ export function resolveChildAgentOptions(
 }
 
 /**
- * Build the child session's durable creation metadata: its workspace,
+ * Build the child session's durable creation metadata: the parent's workspace,
  * its direct lineage, coarse product origin, the recursion budget that must
- * survive persistence, the seed boundary that separates inherited parent
- * history from child work, and the composition the child runs under.
+ * survive persistence, the composition the child runs under, and the seeded
+ * marker the manager adds when it creates the child from inherited history.
  *
  * Omitted selection uses the parent's live composition, including any switch
  * made while the parent was blank.
  * @param parent - the delegating parent agent.
- * @param cwd - the resolved absolute working directory and workspace-write root.
  * @param childDepth - the resolved delegation depth to persist.
- * @param isSeeded - whether this child inherits a parent-log prefix, including an explicitly empty one.
  * @param selectedPreset - independent selection, or omission to inherit the parent.
  * @returns the `meta` for `ctx.agents.create()`.
  */
 export function childSessionMeta(
   parent: Agent,
-  cwd: string,
   childDepth: number,
-  isSeeded: boolean,
   selectedPreset?: string,
 ): NonNullable<CreateAgentOptions['meta']> {
   const parentHeader = parent.session.header
   const agentPreset = selectedPreset ?? parent.ctx.get('agentPresets')?.composedPreset(parent.ctx)
   return {
-    cwd,
+    ...parentHeader.cwd !== undefined ? { cwd: parentHeader.cwd } : {},
     ...agentPreset === undefined ? {} : { agentPreset },
     parentSession: parentHeader.id,
-    isSeeded,
     // Navigation classification only; the descriptor remains the authority
     // for mode and continuation capability.
     origin: 'subagent',
@@ -165,7 +154,7 @@ export interface ChildComposition {
 }
 
 /**
- * Model-facing delegation-scope statement for every in-process child. A
+ * Model-facing delegation-scope and message-authorship statement for every in-process child. A
  * runtime-context contribution rather than a system-prompt section, so the
  * deployment's system prompt stays uniform across parents and children.
  */
@@ -173,18 +162,22 @@ export const SUBAGENT_DELEGATION_CONTEXT
   = 'You are a delegated subagent: your permission scope was fixed when you were started and cannot be '
     + 'widened from inside this session — operations that require approval are rejected automatically. '
     + 'When the task needs access beyond that scope, do not retry the denied operation; state the '
-    + 'limitation in your reply so the delegating agent can handle it.'
+    + 'limitation in your reply so the delegating agent can handle it. Messages from other agents begin with '
+    + '"Agent <name> sent a message:". Other user messages come from the human user, who reads this conversation '
+    + 'directly. You can still message other agents to coordinate, but answer the human user in your reply.'
 
 /**
  * Compose a child before publication and restore historical descriptor overrides.
  * Explicit selection mounts the named preset. Omission joins a supplied creator's
- * current generation, or mounts the creator's preset in the child's own workspace when
- * its working directory places it elsewhere; a restored child without a saved preset uses host composition.
+ * current generation; a restored child without a saved preset uses host composition.
  * Registrations belong to the child's scope.
  * @param childCtx - the child agent's scoped creation context.
  * @param parent - creator for fresh delegation; absent during target-only restoration.
  * @param composition - independent preset and any overrides read from a historical descriptor.
- * @returns A promise when mounting a preset; otherwise completes synchronously.
+ * @returns A promise when mounting an independent preset; otherwise completes synchronously.
+ * @throws {SubagentError} `PRESET_UNAVAILABLE` when a preset is selected but the preset
+ *   service is absent. An unknown or unloadable selected preset rejects with the registry's
+ *   `RemoteError` code.
  */
 export function applyChildComposition(
   childCtx: Context,
@@ -200,12 +193,7 @@ export function applyChildComposition(
       applyChildOverrides(childCtx, composition)
     })
   }
-  const inherited = parent === undefined ? undefined : childCtx.get('agentPresets')?.composeFrom(childCtx, parent.ctx)
-  if (inherited instanceof Promise) {
-    return inherited.then(() => {
-      applyChildOverrides(childCtx, composition)
-    })
-  }
+  if (parent !== undefined) childCtx.get('agentPresets')?.composeFrom(childCtx, parent.ctx)
   applyChildOverrides(childCtx, composition)
 }
 
@@ -217,7 +205,7 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
   })
   if (composition.persona !== undefined) {
     childCtx.systemPrompt.section({
-      name: 'deployment:persona-prefix',
+      name: PERSONA_PREFIX_SECTION,
       order: childCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
       text: composition.persona,
     })
@@ -227,9 +215,12 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
 
 /** Policy seeded onto a child session's log at the delegation boundary. */
 export interface DelegatedPolicyOverrides {
-  /** The requested preset identity, or the parent's current Auto or Full access identity when inherited. */
-  readonly permissionPreset: string | undefined
-  /** The requested preset's sandbox mode or the parent session's explicit override, when present. */
+  /**
+   * The parent's current preset identity when it runs in Auto or Full access;
+   * the child keeps it under the pinned `never` approval policy.
+   */
+  readonly permissionPreset: 'auto' | 'danger-full-access' | undefined
+  /** The parent session's explicit sandbox-mode override, or `undefined` without one. */
   readonly sandboxMode: SandboxMode | undefined
   /**
    * `'never'` whenever the approval capability is composed, `undefined`
@@ -237,60 +228,26 @@ export interface DelegatedPolicyOverrides {
    * delegation, so its asks are rejected deterministically.
    */
   readonly approvalPolicy: 'never' | undefined
-  /** Parent roots that constrain the child's cwd when both modes are workspace-write. */
-  readonly parentWritableRoots: readonly string[] | undefined
-}
-
-const SANDBOX_MODE_RANK: Record<SandboxMode, number> = {
-  'read-only': 0,
-  'workspace-write': 1,
-  'danger-full-access': 2,
 }
 
 /**
- * Capture the permission state to seed into one local delegation before its first await.
- * Without a request, inherit the parent's explicit mode and its Auto or Full access identity.
- * Deployment defaults count toward the ceiling but are not seeded. Per-call mode overrides never count.
+ * Capture the permission state to seed into one delegation. Call synchronously before
+ * the child start's first await: a later parent switch belongs to the
+ * parent's future, not to this child. Auto and Full access identities are
+ * inherited only through the in-process DSH path so either can replace a stale
+ * same-bundle fork value. Only the parent session's explicit sandbox override
+ * is captured — never deployment defaults or one-shot grants — and the approval
+ * policy is pinned to `'never'` regardless of the parent's own policy.
  * @param parent - the delegating parent agent.
- * @param requestedPreset - a configured preset to take the sandbox mode from, excluding Auto.
- * @returns the seeded overrides and any parent roots that constrain the child's working directory.
- * @throws when the preset is unavailable, lacks a sandbox policy to enforce it, or exceeds the parent's effective mode.
+ * @returns the sandbox override (or `undefined` without one) and the approval pin.
  */
-export function captureDelegatedPolicyOverrides(parent: Agent, requestedPreset?: string): DelegatedPolicyOverrides {
-  const presets = parent.ctx.get('permissionPresets')
-  const sandboxPolicy = parent.ctx.get('sandboxPolicy')
-  const approvalPolicy = parent.ctx.get('approval') === undefined ? undefined : 'never'
-  const parentOverride = sandboxPolicy?.overrideOf(parent.session)
-  const parentMode = parentOverride ?? sandboxPolicy?.defaultMode
-  let sandboxMode = parentOverride
-  let permissionPreset = requestedPreset
-  if (requestedPreset === undefined) {
-    const preset = presets?.current(parent.session)
-    permissionPreset = preset === 'auto' || preset === 'danger-full-access' ? preset : undefined
-  } else {
-    if (requestedPreset === 'auto' || !presets?.names.includes(requestedPreset)) {
-      const allowed = presets?.names.filter(name => name !== 'auto').join(', ') || '(none)'
-      throw new SubagentError(`permission preset "${requestedPreset}" is not available for delegation (allowed: ${allowed})`, 'INVALID_PERMISSION_PRESET')
-    }
-    if (parentMode === undefined) {
-      throw new SubagentError('delegating with a permission preset requires sandbox policy', 'UNSUPPORTED_CAPABILITY')
-    }
-    sandboxMode = presets.resolve(requestedPreset).sandbox
-    if (SANDBOX_MODE_RANK[sandboxMode] > SANDBOX_MODE_RANK[parentMode]) {
-      throw new SubagentError(
-        `permission preset "${requestedPreset}" uses sandbox mode "${sandboxMode}", above the parent's effective mode "${parentMode}"`,
-        'PERMISSION_PRESET_EXCEEDS_PARENT',
-      )
-    }
+export function captureDelegatedPolicyOverrides(parent: Agent): DelegatedPolicyOverrides {
+  const preset = parent.ctx.get('permissionPresets')?.current(parent.session)
+  return {
+    permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
+    sandboxMode: parent.ctx.get('sandboxPolicy')?.overrideOf(parent.session),
+    approvalPolicy: parent.ctx.get('approval') === undefined ? undefined : 'never',
   }
-
-  let parentWritableRoots: string[] | undefined
-  if (sandboxPolicy !== undefined && parentMode === 'workspace-write' && (sandboxMode ?? parentMode) === 'workspace-write') {
-    const { workspaceRoot } = sandboxPolicy.resolve({ session: parent.session })
-    // The child persists its cwd beyond the lifetime of any Session-local grant.
-    parentWritableRoots = [workspaceRoot, ...(sandboxPolicy.additionalWritableRoots ?? [])]
-  }
-  return { permissionPreset, sandboxMode, approvalPolicy, parentWritableRoots }
 }
 
 /**
