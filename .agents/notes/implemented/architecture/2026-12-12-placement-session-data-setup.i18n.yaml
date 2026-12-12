@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-placement-session-data-setup.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-12-placement-session-data-setup.md
+/agent-note-workspace-placement-for-agents-created-from-session-data:
+  en: 47102327e659d384
+  zh: 1b83a25382a8dd93
+/agent-note-workspace-placement-for-agents-created-from-session-data/problem:
+  en: d39e7e695e6c7e7d
+  zh: 3fe0e5a5cf454c7c
+/agent-note-workspace-placement-for-agents-created-from-session-data/decision:
+  en: 8db5140a920e4f0c
+  zh: 6550fc1858665d1c
+/agent-note-workspace-placement-for-agents-created-from-session-data/alternatives-considered:
+  en: 078103b0e505de67
+  zh: 650cc67e4c413262
+/agent-note-workspace-placement-for-agents-created-from-session-data/consequences:
+  en: 86013856cb756704
+  zh: 875df36c59b62d6a

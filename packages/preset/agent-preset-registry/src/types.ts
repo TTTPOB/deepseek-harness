@@ -39,13 +39,13 @@ export interface AgentPresetRow {
   readonly name?: string
   /** One sentence on what this preset is for. */
   readonly description?: string
-  /** Why this preset cannot compose a session; absent when it can. */
+  /** Malformed declaration diagnostic. Runtime errors are reported at mount. */
   readonly broken?: string
 }
 
 /** The roster one deployment currently supplies. */
 export interface AgentPresetRoster {
-  /** Every current declaration, including activation failures. */
+  /** Every current declaration, including malformed declarations. */
   readonly presets: readonly AgentPresetRow[]
 }
 

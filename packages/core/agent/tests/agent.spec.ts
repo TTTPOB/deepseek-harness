@@ -407,6 +407,45 @@ describe('AgentRegistry factory seam', () => {
     await expect(ctx.agents.create({ sessionId: brandString<SessionId>('after-s') })).rejects.toThrow(/no agent factory/)
   })
 
+  it('runs registered setup and publication commits in order for all factory paths until disposal', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    const events: string[] = []
+    const publish = async (id: SessionId, options: CreateAgentOptions | ResumeAgentOptions | CreateAgentFromDataOptions) => {
+      const agent = await stubAgent(ctx, id)
+      const commit = await options.setup?.(agent.ctx, agent)
+      commit?.commit()
+      events.push('published')
+      return { agent, dispose: async () => {} }
+    }
+    ctx.agents.setFactory({
+      createAgent: (_, options) => publish(options.sessionId, options),
+      resume: (_, options) => publish(options.resumeSessionId, options),
+      createFromData: (_, data, options) => publish(data.header.id, options),
+    })
+    const record = (name: string) => () => {
+      events.push(name)
+      return { commit: () => { events.push(name + ' commit') } }
+    }
+    const contribution = await ctx.plugin(Object.assign((owner: Context) => {
+      owner.agents.registerSetup(record('first'))
+      owner.agents.registerSetup(record('second'))
+    }, { inject: ['agents'] }))
+    const setup = record('caller')
+    await ctx.agents.create({ sessionId: brandString<SessionId>('create'), setup })
+    await ctx.agents.resume({ resumeSessionId: brandString<SessionId>('resume'), setup })
+    await ctx.agents.createFromData(await serviceData(ctx, 'data'), { mode: 'restore', setup })
+    expect(events).toEqual(Array.from({ length: 3 }, () =>
+      ['first', 'second', 'caller', 'first commit', 'second commit', 'caller commit', 'published']).flat())
+    await contribution.dispose()
+    events.length = 0
+    await ctx.agents.create({ sessionId: brandString<SessionId>('after'), setup })
+    expect(events).toEqual(['caller', 'caller commit', 'published'])
+  })
+
   it('canonicalizes an already traced Service before tracing it for the caller', async () => {
     const ctx = new Context()
     await ctx.plugin(MemorySessionDataService)

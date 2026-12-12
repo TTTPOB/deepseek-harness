@@ -15,7 +15,7 @@ import { entryListProblem, type PresetDefinition } from './definition.ts'
 import type { AgentPreset, Config } from './preset.ts'
 import { agentPresetProjectionDefinition, agentPresetSelectableProjectionDefinition } from './session.ts'
 import { auditRows, leakedServices, mountPreset, serviceForMount, type PresetMount } from './mount.ts'
-import { activeCompositionModules, definitionComposition, mountedCompositionRows, type AgentPresetComposition, type AgentPresetInspection } from './composition-inventory.ts'
+import { activeCompositionModules, definitionComposition, type AgentPresetComposition, type AgentPresetInspection } from './composition-inventory.ts'
 
 export { agentPresetProjectionDefinition } from './session.ts'
 export { entryListProblem, type PresetDefinition } from './definition.ts'
@@ -34,19 +34,29 @@ interface Generation {
   key: ScopeKey
   mount: PresetMount
   users: number
-  retired: boolean
+  record: Definition
+  workspace?: ScopeKey
 }
 interface Definition {
   config: PresetDefinition
   context: Context
-  ready: Promise<void>
-  generation?: Generation
-  /** Mount failure; unset while a tree is mounted, whose rows {@link AgentPresetRegistry.diagnostic} re-audits on read. */
   broken?: string
+  mounts: Map<ScopeKey | undefined, Promise<Generation>>
 }
 interface Binding {
   parent: ScopeParentBinding
-  generation: Generation
+  generation?: Generation
+  placement?: PresetPlacement
+}
+
+/** Workspace lease transferred to the preset registry for one Agent. */
+export interface PresetPlacement {
+  /** Scope identity shared by Agents in this workspace. */
+  readonly key: ScopeKey
+  /** Workspace context that owns mounted preset plugins. */
+  readonly ctx: Context
+  /** Release the retained workspace after the Agent composition is torn down. */
+  release(): Promise<void>
 }
 
 /** Registry of YAML-declared presets and the revisions live Agents retain. */
@@ -116,81 +126,89 @@ export class AgentPresetRegistry extends TypertRemoteService {
     return this.agentPresetProjectionHandle.stateOf(session)
   }
 
-  /** Register and eagerly load a definition; activation failure remains visible in the roster.
-   * @param definition Parsed configuration supplied by the declaring plugin.
-   * @returns Definition disposer after activation or its diagnostic settles; the declaring plugin owns it.
+  /** Register a declaration; mount it on first Agent or cold inspection use.
+   * @param definition - preset identity, metadata and child plugin declarations.
+   * @returns an asynchronous disposer that unregisters the declaration and collects unused mounts.
    */
-  async register(definition: PresetDefinition): Promise<() => Promise<void>> {
-    const context = this.ctx
-    if (!definition.id.trim()) throw new Error('Preset id must not be empty')
-    if (this.definitions.has(definition.id)) throw new Error(`Duplicate agent preset: ${definition.id}`)
-    const record: Definition = { config: definition, context, ready: Promise.resolve() }
+  register(definition: PresetDefinition): Promise<() => Promise<void>> {
+    if (!definition.id.trim()) return Promise.reject(new Error('Preset id must not be empty'))
+    if (this.definitions.has(definition.id)) return Promise.reject(new Error(`Duplicate agent preset: ${definition.id}`))
+    const record: Definition = { config: definition, context: this.ctx, mounts: new Map() }
+    const broken = entryListProblem(definition.plugins)
+    if (broken !== undefined) record.broken = broken
     this.definitions.set(definition.id, record)
-    let disposed = false
-    const unregister = async (): Promise<void> => {
-      if (disposed) return
-      disposed = true
+    return Promise.resolve(async () => {
+      if (this.definitions.get(definition.id) !== record) return
       this.definitions.delete(definition.id)
-      await record.ready
-      if (record.generation !== undefined) {
-        record.generation.retired = true
-        await this.collect(record.generation)
+      for (const generation of this.generations.values()) {
+        if (generation.record === record) await this.collect(generation)
       }
-    }
-    record.ready = this.activate(record)
-    await record.ready
-    return unregister
+    })
   }
 
-  private async activate(record: Definition): Promise<void> {
-    const key = {}
-    const scope = createScope(this.owner, key)
-    try {
-      const problem = entryListProblem(record.config.plugins)
-      if (problem !== undefined) throw new Error(problem)
-      const context = scope.ctx.extend({ baseUrl: record.context.baseUrl })
-      const mount = await mountPreset(context, record.config.id, record.config.plugins)
-      const generation: Generation = { scope, key, mount, users: 0, retired: false }
-      context.effect(() => {
-        this.generations.set(key, generation)
-        return () => { this.generations.delete(key) }
-      }, 'agent-preset.mount')
-      record.generation = generation
-    } catch (error) {
-      record.broken = (error as Error).message
-      this.owner.logger.warn(`agent preset ${record.config.id}: ${record.broken}`)
-      await scope.dispose()
-    }
-  }
-
-  /**
-   * Current activation diagnostic of a definition.
-   *
-   * A mount failure is final. A mounted tree is re-audited on every read: a
-   * row waiting for a Host service activates by itself once that provider
-   * finishes, so the audit waits for the Host Loader tree to settle before
-   * reporting the row as unusable. Callers therefore must not run inside a
-   * Host row's own activation, which the settlement would wait on.
-   * @param record - the definition to audit.
-   * @returns one line per unusable row, or undefined when the definition is usable.
-   */
-  private async diagnostic(record: Definition): Promise<string | undefined> {
-    await record.ready
-    if (record.generation === undefined) return record.broken
-    const tree = record.generation.mount.tree
-    let audit = await auditRows(tree)
-    if (audit.pending.length > 0) {
-      await this.owner.loader.await()
-      audit = await auditRows(tree)
-    }
-    const lines = [...audit.failed, ...audit.pending]
-    return lines.length === 0 ? undefined : lines.join('\n')
+  private forget(generation: Generation): boolean {
+    if (!this.generations.delete(generation.key)) return false
+    generation.record.mounts.delete(generation.workspace)
+    return true
   }
 
   private async collect(generation: Generation): Promise<void> {
-    if (!generation.retired || generation.users !== 0) return
-    this.generations.delete(generation.key)
+    if (generation.users !== 0 || !this.forget(generation)) return
     await generation.scope.dispose()
+  }
+
+  private async retain(id?: string, placement?: PresetPlacement): Promise<Generation> {
+    const wanted = this.requested(id)
+    for (;;) {
+      const record = this.definitions.get(wanted)
+      if (record === undefined) throw new RemoteError('agent-preset/not-found', `Unknown agent preset: ${wanted}`,
+        { agentPreset: wanted, available: [...this.definitions.keys()] })
+      if (record.broken !== undefined) throw new RemoteError('agent-preset/invalid', record.broken,
+        { agentPreset: wanted, reason: record.broken })
+      const workspace = placement?.key
+      let pending = record.mounts.get(workspace)
+      if (pending === undefined) {
+        pending = this.mountGeneration(record, placement)
+        record.mounts.set(workspace, pending)
+        void pending.catch(() => { record.mounts.delete(workspace) })
+      }
+      const generation = await pending
+      if (this.definitions.get(wanted) !== record || !this.generations.has(generation.key)) {
+        await this.collect(generation)
+        continue
+      }
+      generation.users++
+      return generation
+    }
+  }
+
+  private async mountGeneration(record: Definition, placement?: PresetPlacement): Promise<Generation> {
+    const key: ScopeKey = {}
+    const scope = createScope(placement?.ctx ?? this.owner, key,
+      placement === undefined ? undefined : { parent: placement.key })
+    try {
+      const context = scope.ctx.extend({ baseUrl: record.context.baseUrl })
+      const mount = await mountPreset(context, record.config.id, record.config.plugins)
+      let audit = await auditRows(mount.tree)
+      if (audit.pending.length > 0) {
+        await this.owner.loader.await()
+        audit = await auditRows(mount.tree)
+      }
+      if (audit.pending.length > 0 || audit.failed.length > 0) {
+        throw new Error([...audit.failed, ...audit.pending].join('\n'))
+      }
+      const generation: Generation = { scope, key, mount, users: 0, record,
+        ...(placement === undefined ? {} : { workspace: placement.key }) }
+      context.effect(() => {
+        this.generations.set(key, generation)
+        return () => { this.forget(generation) }
+      }, 'agent-preset.mount')
+      return generation
+    } catch (error) {
+      await scope.dispose()
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new RemoteError('agent-preset/invalid', reason, { agentPreset: record.config.id, reason })
+    }
   }
 
   private generationFor(ctx: Context): Generation | undefined {
@@ -213,12 +231,12 @@ export class AgentPresetRegistry extends TypertRemoteService {
     }))
   }
 
-  /** Read every declared preset, including activation failures.
+  /** Read every declared preset, including malformed plugin lists.
    * @returns Display metadata and loading diagnostics.
    */
-  async list(): Promise<AgentPreset[]> {
-    const rows = await Promise.all([...this.definitions.values()].map(async (record) => {
-      const broken = await this.diagnostic(record)
+  list(): Promise<AgentPreset[]> {
+    const rows = [...this.definitions.values()].map((record) => {
+      const { broken } = record
       return {
         id: record.config.id,
         ...(record.config.name === undefined ? {} : { name: record.config.name }),
@@ -226,8 +244,8 @@ export class AgentPresetRegistry extends TypertRemoteService {
         ...(record.config.order === undefined ? {} : { order: record.config.order }),
         ...(broken === undefined ? {} : { broken }),
       }
-    }))
-    return rows.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.id.localeCompare(b.id))
+    })
+    return Promise.resolve(rows.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.id.localeCompare(b.id)))
   }
 
   /** Read the selection roster.
@@ -241,16 +259,18 @@ export class AgentPresetRegistry extends TypertRemoteService {
 
   /** Resolve an identity without starting an Agent.
    * @param id Explicit preset or the current default.
-   * @returns Current metadata, including failure when activation failed.
+   * @returns Current metadata, including errors in the declaration.
    * @throws RemoteError `agent-preset/no-default` when `id` is omitted and no default is configured.
    */
-  async resolve(id?: string): Promise<AgentPreset> {
-    const wanted = this.requested(id)
-    const record = this.definitions.get(wanted)
-    if (record === undefined) throw new RemoteError('agent-preset/not-found', `Unknown agent preset: ${wanted}`,
-      { agentPreset: wanted, available: [...this.definitions.keys()] })
-    const broken = await this.diagnostic(record)
-    return { id: wanted, ...(broken === undefined ? {} : { broken }) }
+  resolve(id?: string): Promise<AgentPreset> {
+    return Promise.resolve().then(() => {
+      const wanted = this.requested(id)
+      const record = this.definitions.get(wanted)
+      if (record === undefined) throw new RemoteError('agent-preset/not-found', `Unknown agent preset: ${wanted}`,
+        { agentPreset: wanted, available: [...this.definitions.keys()] })
+      const { broken } = record
+      return { id: wanted, ...(broken === undefined ? {} : { broken }) }
+    })
   }
 
   /** Read one declaration's child plugin list as YAML, for viewing only.
@@ -272,21 +292,32 @@ export class AgentPresetRegistry extends TypertRemoteService {
     })
   }
 
-  private async retain(id?: string): Promise<Generation> {
-    const wanted = this.requested(id)
-    while (true) {
-      const record = this.definitions.get(wanted)
-      if (record === undefined) throw new RemoteError('agent-preset/not-found', `Unknown agent preset: ${wanted}`,
-        { agentPreset: wanted, available: [...this.definitions.keys()] })
-      const broken = await this.diagnostic(record)
-      if (this.definitions.get(wanted) !== record) continue
-      const generation = record.generation
-      if (broken !== undefined || generation === undefined) {
-        const reason = broken as string
-        throw new RemoteError('agent-preset/invalid', reason, { agentPreset: wanted, reason })
-      }
-      generation.users++
-      return generation
+  /** Transfer a workspace lease into the Agent scope before caller setup.
+   * @param ctx - scoped Agent context that owns the transferred lease.
+   * @param placement - retained workspace placement to release with the Agent scope.
+   */
+  place(ctx: Context, placement: PresetPlacement): void {
+    const key = scopeOf(ctx)
+    if (key === undefined) throw new Error('Agent placement requires a scoped context')
+    if (this.bindings.has(key)) throw new Error('Agent is already placed')
+    const binding: Binding = { parent: bindScopeParent(key, placement.key), placement }
+    this.bindings.set(key, binding)
+    try {
+      ctx.effect(() => async () => {
+        this.bindings.delete(key)
+        const generation = binding.generation
+        try {
+          if (generation !== undefined) {
+            generation.users--
+            await this.collect(generation)
+          }
+        } finally {
+          await placement.release()
+        }
+      }, 'agent-preset.placement')
+    } catch (error) {
+      this.bindings.delete(key)
+      throw error
     }
   }
 
@@ -296,23 +327,31 @@ export class AgentPresetRegistry extends TypertRemoteService {
     const binding = this.bindings.get(key)
     if (binding?.generation === generation) return
     if (binding !== undefined) {
+      if (binding.placement !== undefined && generation.workspace !== binding.placement.key) {
+        throw new Error('Cannot bind a preset from another workspace')
+      }
       binding.parent.rebind(generation.key)
       const old = binding.generation
       generation.users++
       binding.generation = generation
-      old.users--
-      await this.collect(old)
+      if (old !== undefined) {
+        old.users--
+        await this.collect(old)
+      }
     } else this.join(ctx, key, generation)
   }
 
   private join(ctx: Context, key: ScopeKey, generation: Generation): void {
-    const binding = { parent: bindScopeParent(key, generation.key), generation }
+    const binding: Binding = { parent: bindScopeParent(key, generation.key), generation }
     generation.users++
     this.bindings.set(key, binding)
     ctx.effect(() => async () => {
       this.bindings.delete(key)
-      binding.generation.users--
-      await this.collect(binding.generation)
+      const current = binding.generation
+      if (current !== undefined) {
+        current.users--
+        await this.collect(current)
+      }
     }, 'agent-preset.binding')
   }
 
@@ -322,7 +361,8 @@ export class AgentPresetRegistry extends TypertRemoteService {
    * @returns Bound preset identity.
    */
   async mount(ctx: Context, id?: string): Promise<AgentPreset> {
-    const generation = await this.retain(id)
+    const key = scopeOf(ctx)
+    const generation = await this.retain(id, key === undefined ? undefined : this.bindings.get(key)?.placement)
     try {
       await this.bind(ctx, generation)
       return { id: generation.mount.presetId }
@@ -332,12 +372,14 @@ export class AgentPresetRegistry extends TypertRemoteService {
     }
   }
 
-  /** Join a child to the exact revision retained by its parent.
+  /** Join a child to its parent's preset. A child placed in the parent's workspace joins the
+   * exact revision the parent retains; a child placed elsewhere mounts the same preset id in its
+   * own workspace, so it uses that workspace's composition.
    * @param ctx Child Agent context.
    * @param parent Parent Agent context.
-   * @returns Inherited preset id, or undefined in a preset-free composition.
+   * @returns Inherited preset id, the pending mount for a child in another workspace, or undefined in a preset-free composition.
    */
-  composeFrom(ctx: Context, parent: Context): string | undefined {
+  composeFrom(ctx: Context, parent: Context): string | Promise<string> | undefined {
     const generation = this.generationFor(parent)
     if (generation === undefined) {
       if (parent.get('agentPresets')?.composedPreset(parent) !== undefined) {
@@ -345,11 +387,18 @@ export class AgentPresetRegistry extends TypertRemoteService {
       }
       return undefined
     }
-    // A child has no existing binding, so this path has no asynchronous cleanup.
     const key = scopeOf(ctx)
     if (key === undefined) throw new Error('Child preset binding requires a scope')
-    if (this.bindings.has(key)) throw new Error('Child already joined a preset')
-    this.join(ctx, key, generation)
+    const binding = this.bindings.get(key)
+    if (binding?.generation !== undefined) throw new Error('Child already joined a preset')
+    if (binding?.placement?.key !== generation.workspace) {
+      return this.mount(ctx, generation.mount.presetId).then(({ id }) => id)
+    }
+    if (binding !== undefined) {
+      binding.parent.rebind(generation.key)
+      binding.generation = generation
+      generation.users++
+    } else this.join(ctx, key, generation)
     return generation.mount.presetId
   }
 
@@ -407,8 +456,8 @@ export class AgentPresetRegistry extends TypertRemoteService {
       if (boundary.openTurnStartSeq !== null || this.selectableProjectionHandle.stateOf(agent.session) === 'started') {
         throw new RemoteError('agent-preset/locked', 'This session has already started', { sessionId: agent.id, agentPreset })
       }
-      const current = this.definitions.get(agentPreset)?.generation
-      if (current !== undefined && this.generationFor(agent.ctx) === current
+      const current = this.generationFor(agent.ctx)
+      if (current !== undefined && current.record === this.definitions.get(agentPreset)
         && this.agentPresetProjectionHandle.stateOf(agent.session) === agentPreset) return agentPreset
       const preset = await this.recompose(agent.ctx, agentPreset)
       agent.session.append('agent-preset/selected', { agentPreset: preset.id })
@@ -437,17 +486,17 @@ export class AgentPresetRegistry extends TypertRemoteService {
   }
 
   /** Read plugin rows without creating an Agent.
-   * @returns Current declaration metadata and activation states.
+   * @returns Current declaration metadata and unevaluated plugin conditions.
    */
   compositionInventory(): Promise<AgentPresetComposition[]> {
-    return Promise.all([...this.definitions.values()].map(async (record) => {
+    return Promise.resolve([...this.definitions.values()].map((record) => {
       const { id, name, description } = record.config
-      const broken = await this.diagnostic(record)
+      const { broken } = record
       const read = definitionComposition(record.config.plugins, () => { throw new Error('Inactive definition') })
       return { id, ...(name === undefined ? {} : { name }), ...(description === undefined ? {} : { description }),
         isDefault: id === this.defaultId,
         ...(broken === undefined ? {} : { broken }),
-        rows: record.generation === undefined ? ('rows' in read ? read.rows : []) : mountedCompositionRows(record.generation.mount.tree) }
+        rows: 'rows' in read ? read.rows : [] }
     }))
   }
 }

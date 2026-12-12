@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Context, FiberState } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import Group from '@deepseek-ai/cordis-plugin-group'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import {
@@ -93,14 +93,14 @@ it('does not replace the declaring Loader entry subtree or persist runtime tree 
   for (const scope of scopes) await scope.dispose()
 })
 
-it('reports grouped and conditional plugin rows from the activated tree', async () => {
+it('inventories grouped conditional declarations without mounting', async () => {
   const ctx = await harness()
   onTestFinished(() => ctx.fiber.dispose())
   await declare(ctx, { id: 'standard', plugins: [{ name: 'cordis:group', group: true, config: [
     { id: 'off', name: 'missing', disabled: { __jsExpr: 'true' } },
   ] }] })
   const [composition] = await ctx.agentPresets.compositionInventory()
-  expect(composition!.rows).toEqual([{ entryId: 'off', moduleName: 'missing', enabled: false, condition: 'true' }])
+  expect(composition!.rows).toEqual([{ entryId: 'off', moduleName: 'missing', enabled: 'conditional', condition: 'true' }])
 })
 
 it('mounts a profile-denied row disabled and the same row active once exempted', async () => {
@@ -211,9 +211,10 @@ it('mounts a row that a bundle lists in its preset from the package that bundle 
       } satisfies ProfileContext)
       await ctx.plugin(PluginPackages, { resolution })
       await declare(ctx.extend({ baseUrl: pathToFileURL(profileDir).href + '/' }), preset)
-      const compositions = await ctx.agentPresets.compositionInventory()
+      await using _lease = await ctx.agentPresets.acquireScope(preset.id)
+      const [composition] = ctx.agentPresets.inspectCompositions()
       return {
-        rows: compositions.find(composition => composition.id === 'standard')?.rows,
+        active: composition!.modules.map(row => row.moduleName),
         started: existsSync(effects) ? readFileSync(effects, 'utf8') : '',
       }
     } finally {
@@ -224,8 +225,8 @@ it('mounts a row that a bundle lists in its preset from the package that bundle 
   expect(computed.bundlePlugins.find(plugin => plugin.name === 'schedule')?.bundleDir).toBe(join(install, 'node_modules', 'base'))
   // Without the selection, the row loads the pinned copy, which the compatibility admission disables.
   expect(await mounted({ profilesDir, profileDir: dir, localPackageNames, entries, linkedRoots }))
-    .toEqual({ rows: [{ entryId: 'schedule', moduleName: 'schedule', enabled: false }], started: '' })
+    .toEqual({ active: [], started: '' })
   expect(await mounted(computed)).toEqual({
-    rows: [{ entryId: 'schedule', moduleName: 'schedule', enabled: true, fiberState: FiberState.ACTIVE }], started: 'installed\n',
+    active: [preset.plugins[0]!.name], started: 'installed\n',
   })
 })

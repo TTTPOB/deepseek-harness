@@ -1,6 +1,6 @@
 import type { Volatile } from '@deepseek-ai/cordis'
 /** Public preset roster and selection configuration. */
-/** One declared preset and its current activation failure, if any. */
+/** One declared preset and its declaration error, if any. */
 export interface AgentPreset {
   readonly id: string
   readonly name?: string
