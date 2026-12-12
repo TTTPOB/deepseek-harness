@@ -968,6 +968,9 @@ describe('mapStopReason / mapUsage', () => {
     ['upstream_error: upstream SSE stream failed', undefined, 'TRANSPORT'],
     ['Error Code upstream_error: upstream SSE stream failed', undefined, 'TRANSPORT'],
     ['upstream SSE stream failed', undefined, 'TRANSPORT'],
+    ['server_error: transient failure', undefined, 'SERVER'],
+    ['Error Code upstream_http2_stream_error: interrupted', undefined, 'TRANSPORT'],
+    ['Upstream HTTP/2 stream failed', undefined, 'TRANSPORT'],
     ['400 decoded body exceeds 50331648 bytes', undefined, CONTEXT_WINDOW_EXCEEDED_CODE],
   ] as const)('maps the provider failure %s', (errorMessage, rawStopReason, code) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage, ...rawStopReason === undefined ? {} : { rawStopReason } })))

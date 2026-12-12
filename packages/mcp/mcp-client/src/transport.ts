@@ -38,6 +38,7 @@ export function createTransport(config: Config, fetch?: FetchLike, authProvider?
         args: config.args,
         env: buildChildEnv(config.env),
         cwd: config.cwd,
+        ...(config.maxBufferSize === undefined ? {} : { maxBufferSize: config.maxBufferSize }),
       })
     case 'streamable-http':
       return new StreamableHTTPClientTransport(

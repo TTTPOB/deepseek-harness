@@ -78,13 +78,14 @@ describe('pi-ai gateway compatibility declarations', () => {
     expect(resolved({ [field]: true }, 'anthropic-messages')).toMatchObject({ [field]: true })
   })
 
-  it.each(['supportsMidConvoSystemMessages', 'supportsMidConvoToolChanges'])('refuses %s on a Chat Completions route', (field) => {
-    expect(() => resolved({ [field]: true }))
-      .toThrow(/no model on the route speaks a protocol that takes it; it exists on anthropic-messages/)
+  it.each([['openai-completions', 'supportsMidConvoToolAdditions'], ['openai-responses', 'supportsAdditionalTools'], ['openai-responses', 'supportsToolSearch']])('preserves %s gateway conversation updates via %s', (api, field) => {
+    const compat = { supportsMidConvoSystemMessages: true, [field]: true }
+    expect(resolved(compat, api)).toMatchObject(compat)
+    expect(() => resolved({ supportsMidConvoToolChanges: true }, api)).toThrow(/compat/)
   })
 
   it.each([
-    'supportsMidConvoEffort', 'allowedFallbackModels', 'supportsMidConvoToolAdditions', 'sessionAffinityFormat',
+    'supportsMidConvoEffort', 'allowedFallbackModels', 'sessionAffinityFormat',
   ])('withholds catalog-owned %s', (field) => {
     expect(() => resolved({ [field]: true }, 'anthropic-messages'))
       .toThrow(/which is not configurable here/)
@@ -102,11 +103,9 @@ describe('pi-ai gateway compatibility declarations', () => {
       .toMatchObject({ supportsStrictMode: true })
   })
 
-  it('refuses conversation updates on a Mistral route', () => {
-    expect(() => resolveProfiles({
-      mistral: { compat: { supportsMidConvoSystemMessages: true } },
-    }))
-      .toThrow(/no model on the route speaks a protocol that takes it; it exists on anthropic-messages/)
+  it('preserves system updates on a Mistral route', () => {
+    const compat = { supportsMidConvoSystemMessages: true }
+    expect(resolveProfiles({ mistral: { compat } }).get('mistral')?.piProvider?.getModels()[0]?.compat).toMatchObject(compat)
   })
 
   it('keeps generic additions absent unless configured', () => {

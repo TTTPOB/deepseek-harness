@@ -85,7 +85,9 @@ function classifyPiAiError(message: string, status?: number, rawStopReason?: str
   // same request cannot succeed, so it is invalid, not transient.
   if (/\b413\b/.test(statusSource) || /failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
   if (/\b400\b/.test(statusSource) || /invalid.?request/i.test(message)) return 'INVALID_REQUEST'
-  if (/\b5\d\d\b/.test(statusSource)) return 'SERVER'
+  if (/\b5\d\d\b/.test(statusSource) || /^(?:Error Code )?server_error:/i.test(statusSource)) return 'SERVER'
+  if (status === undefined && (/^(?:Error Code )?upstream_http2_stream_error:/i.test(message)
+    || /\bUpstream HTTP\/2 stream failed\b/i.test(message))) return 'TRANSPORT'
   // pi-ai renders this gateway wording with or without its error code, depending on the stream event that carried it.
   if (status === undefined && /upstream.?sse.?stream.?failed/i.test(message)) return 'TRANSPORT'
   // Gemini ends a generation with this stop for a transient failure on its side, which pi-ai

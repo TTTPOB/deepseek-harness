@@ -311,8 +311,8 @@ const COMPLETIONS_COMPAT_GATE = {
   zaiToolStream: 'withhold',
   supportsOpenAIGrammarTools: 'withhold',
   sendSessionAffinityHeaders: 'withhold',
-  supportsMidConvoSystemMessages: 'withhold',
-  supportsMidConvoToolAdditions: 'withhold',
+  supportsMidConvoSystemMessages: 'offer',
+  supportsMidConvoToolAdditions: 'offer',
   sessionAffinityFormat: 'withhold',
 } as const satisfies Record<keyof OpenAICompletionsCompat, CompatDisposition>
 
@@ -325,10 +325,10 @@ const RESPONSES_COMPAT_GATE = {
   supportsLongCacheRetention: 'offer',
   sessionAffinityFormat: 'withhold',
   supportsOpenAIGrammarTools: 'withhold',
-  supportsAdditionalTools: 'withhold',
-  supportsToolSearch: 'withhold',
+  supportsAdditionalTools: 'offer',
+  supportsToolSearch: 'offer',
   supportsExplicitPromptCacheMode: 'withhold',
-  supportsMidConvoSystemMessages: 'withhold',
+  supportsMidConvoSystemMessages: 'offer',
   supportsMidConvoEffort: 'withhold',
 } as const satisfies Record<keyof OpenAIResponsesCompat, CompatDisposition>
 
@@ -359,7 +359,7 @@ const BEDROCK_COMPAT_GATE = {
 /** Disposition of every `MistralConversationsCompat` field. */
 const MISTRAL_COMPAT_GATE = {
   supportsStrictMode: 'offer',
-  supportsMidConvoSystemMessages: 'withhold',
+  supportsMidConvoSystemMessages: 'offer',
 } as const satisfies Record<keyof MistralConversationsCompat, CompatDisposition>
 
 /** Disposition of every `GoogleCompat` field, which both Google protocols share. */
@@ -548,9 +548,15 @@ export interface PiAiCompatProfile {
    * message. `true` sends later system prompts as `system` messages in history
    * order; `false` sends each as a user message wrapped in `<system-reminder>`.
    * Unset keeps the installed catalog entry's value, and is `false` for a model
-   * the catalog does not list. `anthropic-messages`.
+   * the catalog does not list. Available on protocols with mid-conversation updates.
    */
   supportsMidConvoSystemMessages?: boolean
+  /** Whether Chat Completions accepts tool additions anchored to messages. */
+  supportsMidConvoToolAdditions?: boolean
+  /** Whether Responses accepts incremental tool definitions. */
+  supportsAdditionalTools?: boolean
+  /** Whether Responses exposes tool search. */
+  supportsToolSearch?: boolean
   /**
    * Whether the endpoint accepts `tool_addition` and `tool_removal` blocks.
    * `true` keeps the request's `tools` list unchanged when tools change during
