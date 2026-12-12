@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-12-plugin-manager-modal.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-12-plugin-manager-modal.md
+/agent-note-keep-plugin-management-in-the-current-conversation-on-narrow-screens:
+  en: cf60a4e3b9608512
+  zh: 9d6b00fbd01639d1
+/agent-note-keep-plugin-management-in-the-current-conversation-on-narrow-screens/problem:
+  en: 284f5839f56bb126
+  zh: dd209c1f07a7dd4c
+/agent-note-keep-plugin-management-in-the-current-conversation-on-narrow-screens/decision:
+  en: bca806ae42cc6693
+  zh: 0ff5f4525f403722
+/agent-note-keep-plugin-management-in-the-current-conversation-on-narrow-screens/alternatives-considered:
+  en: 3720132e0ddf0b97
+  zh: e72eaf8bc71c4e97
+/agent-note-keep-plugin-management-in-the-current-conversation-on-narrow-screens/consequences:
+  en: 8bb1c3b378324a4e
+  zh: b9f1c7e3c28bfe8c
