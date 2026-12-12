@@ -12,10 +12,10 @@ import { plan, officialVersion, packageManager } from './daily-driver-plan.mjs'
 import { stageArtifactOverrides } from './daily-driver-artifacts.mjs'
 const expected = plan('access').packages
 const names = expected.map(pkg => pkg.name)
-const uiNames = names.slice(3)
+const uiNames = names.filter(name => name.startsWith('@deepseek-ai/dsh-client-ui-'))
 const tarballs = process.argv.slice(2).map(path => resolve(path))
 assert.equal(tarballs.length, names.length,
-  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <gateway.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz>')
+  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <webserver.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz> <authentication-token.tgz>')
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const runtime = await mkdtemp(join(tmpdir(), 'dsh-access-artifact-'))
 const home = join(runtime, 'home')
@@ -72,7 +72,7 @@ try {
   const cliManifest = local.resolve('@deepseek-ai/dsh/package.json')
   const cli = createRequire(cliManifest)
   const web = createRequire(cli.resolve('@deepseek-ai/dsh-web-app/package.json'))
-  const base = createRequire(cli.resolve('@deepseek-ai/dsh-base/package.json'))
+
   for (const [anchor, name] of [[local, '@deepseek-ai/dsh'], [cli, '@deepseek-ai/dsh-web-app']]) {
     assert.equal(JSON.parse(await readFile(anchor.resolve(`${name}/package.json`), 'utf8')).version, officialVersion)
   }
@@ -80,7 +80,7 @@ try {
   const manifests = new Map()
   for (const [index, name] of names.entries()) {
     stage = `built entries for ${name}`
-    const consumer = index === 2 ? base : web
+    const consumer = web
     const manifest = await realpath(consumer.resolve(`${name}/package.json`))
     assert.match(manifest, /file\+/)
     const metadata = JSON.parse(await readFile(manifest, 'utf8'))
@@ -195,7 +195,7 @@ try {
   const rawBoot = /globalThis\["__DSH_BOOT__"\] = ([\s\S]*?)<\/script>/u.exec(page.text)?.[1]
   assert(rawBoot, 'actual Web page injects __DSH_BOOT__')
   const graph = JSON.parse(rawBoot)
-  const required = [names[0], names[2], ...uiNames,
+  const required = [names[0], '@deepseek-ai/dsh-api-gateway', ...uiNames,
     '@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-api-job-controller',
     '@deepseek-ai/dsh-api-terminal-controller', '@deepseek-ai/dsh-api-workspace-controller']
   for (const name of required) {

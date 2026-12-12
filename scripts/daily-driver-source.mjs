@@ -24,7 +24,7 @@ if (command === 'install') {
 } else {
   // Source-only Typert emits /remote projections before any Client project consumes them.
   run(['exec', 'tsx', 'scripts/generate-typert.ts'])
-  run(['exec', 'tsc', '-b', 'packages/typert/generator/tsconfig.json',
+  run(['exec', 'tsc-compat', '-b', 'packages/typert/generator/tsconfig.json',
     ...targets.map(target => `${target.path}/tsconfig.json`)])
   if (targets.some(target => target.dsh?.client)) {
     // Browser bundles inline cosmokit from its bundled entry, not tsc's lib/types output.

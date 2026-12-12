@@ -11,7 +11,7 @@ import { runInNewContext } from 'node:vm'
 import { plan, officialVersion, packageManager } from './daily-driver-plan.mjs'
 import { stageArtifactOverrides } from './daily-driver-artifacts.mjs'
 
-const USAGE = 'Usage: node scripts/smoke-team-model-selection.mjs <subagent.tgz> <tool-subagent.tgz> <tool-subagent-control.tgz> <client-ui-settings-subagent.tgz> <tool-cordis.tgz>'
+const USAGE = 'Usage: node scripts/smoke-team-model-selection.mjs <subagent.tgz> <tool-subagent.tgz> <tool-subagent-control.tgz>'
 const expected = plan('team-model-selection').packages
 const tarballs = process.argv.slice(2).map(path => resolve(path))
 assert.equal(tarballs.length, expected.length, USAGE)

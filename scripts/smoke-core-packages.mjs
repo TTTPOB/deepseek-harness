@@ -13,7 +13,7 @@ const expected = plan('core').packages
 const names = expected.map(pkg => pkg.name)
 const artifact = name => names.indexOf('@deepseek-ai/dsh-' + name)
 const tarballs = process.argv.slice(2).map(path => resolve(path))
-assert.equal(tarballs.length, names.length, 'Usage: node scripts/smoke-core-packages.mjs <agent.tgz> <registry.tgz> <subagent.tgz> <llm-pi-ai.tgz> <mcp-client.tgz> <ptc-runtime-node.tgz> <tool-executor-ptc.tgz>')
+assert.equal(tarballs.length, names.length, 'Usage: node scripts/smoke-core-packages.mjs <agent.tgz> <registry.tgz> <subagent.tgz> <llm-pi-ai.tgz> <mcp-client.tgz> <ptc-runtime-node.tgz> <tool-registry-ptc.tgz> <tools.tgz>')
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const root = await mkdtemp(join(tmpdir(), 'dsh-core-artifact-'))
 const run = (args, cwd = root) => execFileSync('pnpm', ['--config.verify-deps-before-run=false', '--store-dir', dirname(store), ...args], { cwd, stdio: 'inherit', timeout: 600_000 })
@@ -60,14 +60,18 @@ try {
   assert.throws(() => Schema.resolve({ transport: 'stdio', serverName: 'fixture', command: 'unused', maxBufferSize: 0 }, mcp.Config, {}))
   const [piConfig] = Schema.resolve({}, pi.Config, {})
   assert.deepEqual(piConfig.providers.get(), {})
-  const { Session, SessionId, default: SessionStore } = await load('@deepseek-ai/dsh-session')
+  const { SessionId } = await load('@deepseek-ai/dsh-session')
+  const { default: SessionStore } = await load('@deepseek-ai/dsh-session-store')
   const { default: SessionProjections } = await load('@deepseek-ai/dsh-session-projection')
+  const { default: PersistedSessionData } = await load('@deepseek-ai/dsh-session-data-persisted')
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionData)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(agent.default)
   const events = []
   ctx.agents.setFactory({
     async createAgent(_owner, options) {
-      const value = { id: options.sessionId, session: Session.create(options.sessionId), ctx, options: {}, status: 'idle' }
+      const value = { id: options.sessionId, session: { id: options.sessionId }, ctx, options: {}, status: 'idle' }
       const transaction = await options.setup?.(ctx, value)
       transaction?.commit()
       events.push('published')
@@ -89,7 +93,6 @@ try {
   const { default: Loader } = await load('@deepseek-ai/cordis-plugin-loader')
   ctx.baseUrl = pathToFileURL(root + '/').href
   await ctx.plugin(Loader)
-  await ctx.plugin(SessionStore)
   await ctx.plugin(presets.default, { default: 'fixture' })
   let mounted = 0
   ctx.loader.builtins.fixture = owner => {
@@ -110,7 +113,7 @@ try {
   await ctx.plugin(Tools)
   const { defineTool } = await load('@deepseek-ai/dsh-tools')
   const { ToolCallId } = await load('@deepseek-ai/dsh-llm')
-  const ptcExecutor = await load('@deepseek-ai/dsh-tool-executor-ptc')
+  const ptcRegistry = await load('@deepseek-ai/dsh-tool-registry-ptc')
   const calls = []
   for (const name of ['context_compress', 'ordinary_tool']) {
     ctx.tools.register(defineTool({
@@ -131,7 +134,7 @@ try {
   for (const executionMode of ['per-call', 'persistent-in-memory']) {
     const fiber = await ctx.plugin(ptcRuntime.default, { executionMode })
     const runtime = ctx.get('ptcRuntime')
-    const executor = await ctx.plugin(ptcExecutor, { ptcNativeTools: ['context_compress'] })
+    const executor = await ctx.plugin(ptcRegistry, { ptcNativeTools: ['context_compress'] })
     calls.length = 0
     const direct = await ctx.tools.execute({
       calls: ['context_compress', 'ordinary_tool'].map(name => ({ type: 'tool-call', id: ToolCallId(name), name, arguments: '{}' })),

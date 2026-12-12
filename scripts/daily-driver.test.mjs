@@ -20,7 +20,7 @@ test('artifact names follow individual manifests and a subset does not shrink th
   const requested = selections['session-query'].packages.slice(0, -1)
   const release = plan('session-query', requested)
   assert.deepEqual(new Set(release.selected.map(pkg => pkg.directory)), new Set(requested))
-  assert(release.tests.includes('packages/core/session/tests'))
+  assert(release.tests.includes('packages/core/session-store/tests'))
   assert.throws(() => plan('core', ['packages/client/connection']))
   assert.throws(() => plan('retired-batch'))
   const team = plan('team-model-selection', ['packages/subagent/tool-subagent'])
@@ -32,14 +32,14 @@ test('artifact names follow individual manifests and a subset does not shrink th
 test('capability groups track owners and toolchain', async () => {
   const rootManifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   assert.equal(packageManager, rootManifest.packageManager)
-  const tools = plan('core', ['packages/core/tool-executor-ptc'])
-  assert(tools.tests.includes('packages/core/tool-executor-ptc/tests'))
+  const tools = plan('core', ['packages/core/tool-registry-ptc'])
+  assert(tools.tests.includes('packages/core/tool-registry-ptc/tests'))
   assert(plan('core').tests.includes('packages/subagent/subagent/tests'))
   const runtime = plan('core', ['packages/ptc-runtime/ptc-runtime-node'])
   assert(runtime.tests.includes('packages/ptc-runtime/ptc-runtime-node/tests'))
   const closure = artifactClosure(plan('core').packages)
 
-  assert(closure.some(pkg => pkg.directory === 'packages/core/session'))
+  assert(closure.some(pkg => pkg.directory === 'packages/core/session-store'))
   assert(closure.some(pkg => pkg.directory === 'packages/session-query/session-query'))
   assert.equal(new Set(closure.map(pkg => pkg.name)).size, closure.length)
   const team = plan('team-model-selection')
@@ -85,7 +85,7 @@ if (process.env.FAIL_GENERATION && args.includes('scripts/generate-typert.ts')) 
           continue
         }
         assert.equal(result.status, 0, result.stderr)
-        const compilers = calls.filter(args => args.includes('tsc'))
+        const compilers = calls.filter(args => args.includes('tsc-compat'))
         assert.equal(compilers.length, 1)
         const compiler = compilers[0]
         assert.deepEqual(compiler.slice(compiler.indexOf('-b') + 1), [

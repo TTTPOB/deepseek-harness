@@ -35,7 +35,7 @@ appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(2)) + '\\
     assert(install.includes('@deepseek-ai/dsh-root'))
     assert(!install.includes('@deepseek-ai/dsh-root...'))
     for (const pkg of packages) assert(install.includes(`${pkg.name}...`))
-    const compiler = calls.find(args => args.includes('tsc'))
+    const compiler = calls.find(args => args.includes('tsc-compat'))
     for (const directory of directories) assert(compiler.includes(`${directory}/tsconfig.json`))
     for (const pkg of packages) {
       const host = calls.find(args => args.includes('tsdown') && args.includes(pkg.directory))
@@ -55,7 +55,7 @@ appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(2)) + '\\
     assert.equal(client.status, 0, client.stderr)
     const clientCalls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
     const generation = clientCalls.findIndex(args => args.includes('scripts/generate-typert.ts'))
-    const compilation = clientCalls.findIndex(args => args.includes('tsc'))
+    const compilation = clientCalls.findIndex(args => args.includes('tsc-compat'))
     assert(generation >= 0 && generation < compilation)
     const bundles = clientCalls.filter(args => args.includes('tsdown'))
     const prerequisite = bundles.findIndex(args => args.includes('vendor/cosmokit'))

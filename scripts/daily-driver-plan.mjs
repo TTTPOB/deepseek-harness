@@ -10,23 +10,23 @@ export const officialVersion = manifest('apps/cli').version
 export const packageManager = manifest('.').packageManager
 export const selections = {
   'session-query': {
-    packages: ['packages/session-query/session-query', 'packages/session/session-persistence-jsonl', 'packages/session-query/session-query-sqlite', 'packages/core/session'],
-    tests: ['packages/core/session/tests', 'packages/session/session-persistence-jsonl/tests', 'packages/session-query/session-query/tests', 'packages/session-query/session-query-sqlite/tests', 'packages/experimental/tool-session-query/tests'],
+    packages: ['packages/session-query/session-query', 'packages/session/session-persistence-jsonl', 'packages/session-query/session-query-sqlite', 'packages/core/session-store', 'packages/session/session-persistence'],
+    tests: ['packages/core/session-store/tests', 'packages/session/session-persistence-jsonl/tests', 'packages/session-query/session-query/tests', 'packages/session-query/session-query-sqlite/tests', 'packages/experimental/tool-session-query/tests'],
     smoke: 'smoke-session-query.mjs',
   },
   core: {
-    packages: ['packages/core/agent', 'packages/preset/agent-preset-registry', 'packages/subagent/subagent', 'packages/llm/llm-pi-ai', 'packages/mcp/mcp-client', 'packages/ptc-runtime/ptc-runtime-node', 'packages/core/tool-executor-ptc'],
-    tests: ['packages/core/agent/tests', 'packages/preset/agent-preset-registry/tests', 'packages/subagent/subagent/tests', 'packages/llm/llm-pi-ai/tests', 'packages/mcp/mcp-client/tests', 'packages/ptc-runtime/ptc-runtime-node/tests', 'packages/core/tool-executor-ptc/tests'],
+    packages: ['packages/core/agent', 'packages/preset/agent-preset-registry', 'packages/subagent/subagent', 'packages/llm/llm-pi-ai', 'packages/mcp/mcp-client', 'packages/ptc-runtime/ptc-runtime-node', 'packages/core/tool-registry-ptc', 'packages/core/tools'],
+    tests: ['packages/core/agent/tests', 'packages/preset/agent-preset-registry/tests', 'packages/subagent/subagent/tests', 'packages/llm/llm-pi-ai/tests', 'packages/mcp/mcp-client/tests', 'packages/ptc-runtime/ptc-runtime-node/tests', 'packages/core/tool-registry-ptc/tests'],
     smoke: 'smoke-core-packages.mjs',
   },
   'team-model-selection': {
-    packages: ['packages/subagent/subagent', 'packages/subagent/tool-subagent', 'packages/subagent/tool-subagent-control', 'packages/client/ui-settings-subagent', 'packages/extensions/tool-cordis'],
-    tests: ['packages/subagent/subagent/tests', 'packages/subagent/tool-subagent/tests', 'packages/subagent/tool-subagent-control/tests', 'packages/client/ui-settings-subagent/tests', 'packages/extensions/tool-cordis/tests'],
+    packages: ['packages/subagent/subagent', 'packages/subagent/tool-subagent', 'packages/subagent/tool-subagent-control'],
+    tests: ['packages/subagent/subagent/tests', 'packages/subagent/tool-subagent/tests', 'packages/subagent/tool-subagent-control/tests', 'packages/client/ui-settings-subagent/tests', 'packages/jobs/jobs-local/tests'],
     smoke: 'smoke-team-model-selection.mjs',
   },
   access: {
-    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/api/gateway', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal'],
-    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests'],
+    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token'],
+    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests'],
     smoke: 'smoke-access-navigation.mjs',
   },
 }
