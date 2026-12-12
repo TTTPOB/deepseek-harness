@@ -128,7 +128,9 @@ export class HostConnectionService extends Service implements HostConnectionHand
       const facts = { ...request, url: request.url.href }
       if (!this.trustedSource(request)) return { kind: 'deny', status: 403 }
       const required = this.requiresAccess(request, policy)
-      if (required && (verified.get(request.headers) ?? 0) <= Date.now()) return { kind: 'deny', status: 401 }
+      if (required && (verified.get(request.headers) ?? 0) <= Date.now()) {
+        return { kind: 'deny', status: 401, challenge: 'cloudflare-access' }
+      }
       if (policy === 'anonymous' && (!required || request.url.pathname !== '/')) return { kind: 'allow' }
       const admission = this.authentication.authenticate(facts, required ? this.browserPeer : undefined)
       return 'rejection' in admission

@@ -37,6 +37,7 @@ function ConnectionNotice({ t, useRemoteConnection }: Pick<RemoteConnectionSecti
   const deployment = useRemoteConnection(state => state.deployment)
   if (deployment === null) return null
   if (deployment.availability === 'available') return <p className={css.intro}>{t('addressDescription')}</p>
+  if (deployment.availability === 'cloudflare-access') return <p className={css.intro}>{t('cloudflare-access')}</p>
   const [message, ...steps] = t(deployment.availability).split('\n')
   return <div className={css.caution} role="status">
     <span className={css.cautionIcon} aria-hidden="true"><IconWarningOutlineMedium /></span>

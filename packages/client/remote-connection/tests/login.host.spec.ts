@@ -39,20 +39,24 @@ function caller(ctx: Context, principal: Principal = { kind: 'owner' }): RemoteC
   return ctx.extend({ invocation }).remoteConnection
 }
 
-async function mount(url = 'https://login.example/ui/', protocol: 'http:' | 'https:' = 'https:', withToken = true) {
+async function mount(url = 'https://login.example/ui/', protocol: 'http:' | 'https:' = 'https:', withToken = true, access = false) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const routes: (WebRoute | WebResourceRoute)[] = []
   await ctx.plugin(MemoryCredentials)
   ctx.provide('webServer', {
     host: '127.0.0.1', protocol,
+    registerIngress: () => () => {},
     register(route: WebRoute | WebResourceRoute) {
       routes.push(route)
       return () => { routes.splice(routes.indexOf(route), 1) }
     },
   } as WebServer)
   ctx.provide('webApp', { getAdvertisedUrl: () => url })
-  await ctx.plugin(Connection, { trustedHosts: ['login.example', 'other.example', '127.login.example'] })
+  await ctx.plugin(Connection, {
+    trustedHosts: ['login.example', 'other.example', '127.login.example'],
+    ...(access ? { cloudflareAccess: { issuer: 'https://team.cloudflareaccess.com', audience: 'test' } } : {}),
+  })
   if (withToken) await ctx.plugin(Token, { cookieMaxAgeDays: 30 })
   const fiber = ctx.plugin(RemoteConnection, RemoteConnection.Config({ ticketLifetimeMs: 120_000, pollIntervalMs: 1000 }))
   await fiber
@@ -702,6 +706,18 @@ it.each(['http://127.0.0.1:4312/ui/', 'https://127.0.0.2/', 'https://localhost/'
     expect(() => service.create()).toThrow(expect.objectContaining({ code: 'remote-connection/unavailable' }))
   },
 )
+
+it.each([
+  ['https://login.example/', 'cloudflare-access'],
+  ['https://login.example/ui/', 'cloudflare-access'],
+  ['https://unknown.example/', 'untrusted-host'],
+] as const)('reports Access only for trusted public addresses and never issues login credentials for %s', async (url, availability) => {
+  const { service, route } = await mount(url, 'https:', true, true)
+  expect(service.status(null)).toMatchObject({ url, availability, loginUrlAllowed: false })
+  expect(() => service.create()).toThrow(expect.objectContaining({ code: 'remote-connection/unavailable' }))
+  expect(() => service.loginUrl()).toThrow(expect.objectContaining({ code: 'remote-connection/unavailable' }))
+  expect((await exchange(route, 'invalid')).status).toBe(401)
+})
 
 it('requires source admission before returning a loopback Token link', async () => {
   const { ctx, service } = await mount('http://127.0.0.1/')

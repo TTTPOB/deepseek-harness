@@ -19,7 +19,7 @@ export default createTypertRemoteInfo({
       service: 'remoteConnection', invocation: { kind: 'direct' },
       parameters: [{ name: 'id', source: 'json', codec: nullableId, strictCodec: nullableId }],
       result: codec(() => z.object({
-        url: z.string(), availability: z.enum(['available', 'unreachable-host', 'untrusted-host']),
+        url: z.string(), availability: z.enum(['available', 'unreachable-host', 'untrusted-host', 'cloudflare-access']),
         loginUrlAllowed: z.boolean(), ticket: invitationState(), pollIntervalMs: z.number(),
       })),
     },

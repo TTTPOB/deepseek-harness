@@ -12,6 +12,8 @@ A remote deployment behind Cloudflare Access needs browser entry without a secon
 
 WebServer awaits an optional network verifier before its synchronous authorization event. Connection checks the request source and verifies the signed assertion against the configured issuer, audience and expiry. The result belongs to the incoming request, not a browser session. A live provider Peer takes precedence over the Access browser identity. Token can claim a released API credential without reviving its Peer. Each upgraded socket closes at assertion expiry.
 
+A deployment probe has no assertion. A trusted remote origin therefore returns a denied admission with a Cloudflare Access challenge, not an authorization exception. Remote Connection uses the challenge to offer the clean advertised address instead of issuing QR or Token credentials. The probe checks the upstream root even when a proxy publishes a path prefix.
+
 A redirect from the identity provider can carry cross-site markers. Only a GET document navigation to the root or the resource identified as the application index may omit the same-origin markers after Host and assertion checks. Connection cleans root token links before Token can exchange them.
 
 ## Alternatives considered

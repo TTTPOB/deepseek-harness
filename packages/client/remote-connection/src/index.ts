@@ -326,8 +326,11 @@ export default class RemoteConnection extends TypertRemoteService {
       return { url, availability: 'unreachable-host', loginUrlAllowed: false }
     }
     const admission = this.owner.bail(this.owner.webServer, 'webserver/authorize', {
-      headers: { host: root.host, origin: root.origin }, method: 'GET', url: root, transport: 'http',
+      headers: { host: root.host, origin: root.origin }, method: 'GET', url: new URL('/', root), transport: 'http',
     }, 'anonymous')
+    if (admission?.kind === 'deny' && admission.challenge === 'cloudflare-access') {
+      return { url, availability: 'cloudflare-access', loginUrlAllowed: false }
+    }
     const loginUrlAllowed = admission?.kind === 'allow'
     if (hostname === 'localhost' || hostname === '[::1]' || (hostname.startsWith('127.') && isIPv4(hostname))) {
       return { url, availability: 'unreachable-host', loginUrlAllowed }

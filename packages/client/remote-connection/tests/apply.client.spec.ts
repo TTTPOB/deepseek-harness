@@ -643,6 +643,31 @@ describe('remote connection settings registration', () => {
     await screen.findByText(link)
   })
 
+  it('copies only the advertised address under Access without requesting a Token link', async () => {
+    const write = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: write } })
+    onTestFinished(() => {
+      if (descriptor === undefined) Reflect.deleteProperty(navigator, 'clipboard')
+      else Object.defineProperty(navigator, 'clipboard', descriptor)
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null)))
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const url = 'https://login.example/ui/'
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
+      ok: true, value: endpoint === 'remoteConnection/pairingRequests' ? { requests: [], pollIntervalMs: 60_000 }
+        : { url, availability: 'cloudflare-access', loginUrlAllowed: false, ticket: 'none', pollIntervalMs: 1000 },
+    }))
+    const { slots, reconnect } = await bench(call, undefined, false)
+    render(slots.renderSlot('root', {}))
+    await vi.waitFor(() => { expect(call).toHaveBeenCalledOnce() })
+    act(reconnect)
+    await screen.findByText(url)
+    fireEvent.click(screen.getByRole('button', { name: zh.copyLink }))
+    await vi.waitFor(() => { expect(write).toHaveBeenCalledExactlyOnceWith(url) })
+    expect(call.mock.calls.some(([, endpoint]) => endpoint === 'remoteConnection/loginUrl')).toBe(false)
+  })
+
   it('shows and copies a loopback login link, then drops it when the Host stops permitting it', async () => {
     const write = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
     const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')

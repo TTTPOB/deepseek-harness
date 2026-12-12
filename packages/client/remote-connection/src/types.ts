@@ -7,7 +7,7 @@ export type * from './pairing-types.ts'
 export type RemoteLoginId = Branded<'remote-login-id'>
 
 /** Deployment prerequisite preventing QR login. */
-export type RemoteConnectionUnavailable = 'unreachable-host' | 'untrusted-host'
+export type RemoteConnectionUnavailable = 'unreachable-host' | 'untrusted-host' | 'cloudflare-access'
 
 /** State of the invitation requested by the settings panel. */
 export type RemoteLoginState = 'none' | 'pending' | 'used' | 'expired' | 'cancelled' | 'replaced'

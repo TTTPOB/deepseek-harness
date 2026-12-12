@@ -109,6 +109,19 @@ describe('Remote connection section', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it.each(['en', 'zh'] as const)('shows the clean Access address without credentials or a trust warning in %s', (language) => {
+    const copy = language === 'en' ? en : zh
+    const url = 'https://login.example/ui/'
+    const { copyLink } = panel({ deployment: { ...ready.deployment!, url, availability: 'cloudflare-access', loginUrlAllowed: false } }, language, { copied: true })
+    expect(screen.getByText(copy['cloudflare-access'])).toBeTruthy()
+    expect(screen.getByText(url)).toBeTruthy()
+    expect(screen.queryByText(copy['untrusted-host'])).toBeNull()
+    expect(screen.queryByRole('region', { name: copy.qrTitle })).toBeNull()
+    expect(document.body.textContent).not.toContain('private-login-token')
+    fireEvent.click(screen.getByRole('button', { name: copy.copyLink }))
+    expect(copyLink).toHaveBeenCalledOnce()
+  })
+
   it.each([
     ['en', 'unreachable-host'], ['en', 'untrusted-host'],
     ['zh', 'unreachable-host'], ['zh', 'untrusted-host'],
