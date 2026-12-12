@@ -330,6 +330,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write."
+          },
           "description": {
             "type": "string",
             "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
@@ -341,6 +345,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -355,6 +363,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write."
+          },
           "description": {
             "type": "string",
             "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
@@ -366,6 +378,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -380,6 +396,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write."
+          },
           "description": {
             "type": "string",
             "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
@@ -391,6 +411,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -405,6 +429,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write."
+          },
           "description": {
             "type": "string",
             "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
@@ -416,6 +444,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -430,6 +462,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write."
+          },
           "description": {
             "type": "string",
             "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
@@ -441,6 +477,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
@@ -455,6 +495,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial child working directory. Relative paths use your current directory; omission inherits it. For a local workspace-write child this becomes its workspace and must stay within your writable roots if you also use workspace-write."
+          },
           "description": {
             "type": "string",
             "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
@@ -466,6 +510,10 @@
           "prompt": {
             "type": "string",
             "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+          },
+          "permission_preset": {
+            "type": "string",
+            "description": "Configured permission preset name for an in-process child (not `auto` or an agent preset). Only its sandbox mode applies, and it cannot grant more access than your current mode. Child approval stays disabled."
           }
         },
         "required": [
