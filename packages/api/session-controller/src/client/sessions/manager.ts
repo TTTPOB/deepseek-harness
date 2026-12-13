@@ -123,8 +123,17 @@ export class SessionManager {
    *  must be recovered by value or every SessionListItem memo misses on every refresh. */
   private entryCache = new Map<SessionId, SessionListEntry>()
   private itemsCache: readonly SessionListEntry[] = []
+  private readonly itemPositions = new Map<SessionId, number>()
+  private readonly dirtyProjections = new Map<SessionId, ProjectionValueStore>()
+  private rebuildList = false
+  private lastPatch?: {
+    base: SessionListSnapshot['projectionsBySession']
+    ids: SessionId[]
+  } | undefined
   private readonly notifier = new Notifier(() => {
-    this.listSnapshotCache = this.buildListSnapshot()
+    this.listSnapshotCache = this.rebuildList ? this.buildListSnapshot() : this.patchProjections()
+    this.rebuildList = false
+    this.dirtyProjections.clear()
   })
 
   /** @param remote - generated Remote namespaces used by catalog and history readers. */
@@ -325,7 +334,7 @@ export class SessionManager {
         if (projections.values().sessionListMetadata?.blank === false) {
           this.sessions.get(sessionId)?.handleBlank(false)
         }
-        this.notifier.markDirty()
+        if (this.projectionStores.get(sessionId) === projections) this.invalidateProjection(sessionId, projections)
       })
       this.projectionStores.set(sessionId, store)
     }
@@ -345,7 +354,7 @@ export class SessionManager {
     const store = this.projectionStore(sessionId)
     const initialValues = store.values()
     this.projectionLoads.set(sessionId, { state: 'loading', error: null })
-    this.notifier.markDirty()
+    this.invalidateProjection(sessionId, store)
     const operation = (async () => {
       try {
         const result = await this.remote.session.projections({ sessionId }, controller.signal)
@@ -381,7 +390,7 @@ export class SessionManager {
       } finally {
         if (!controller.signal.aborted) {
           this.projectionInflight.delete(sessionId)
-          this.notifier.markDirty()
+          this.invalidateProjection(sessionId, store)
         }
       }
     })()
@@ -399,7 +408,7 @@ export class SessionManager {
     const established = this.summaries
     const mutations: SessionListMutation[] = []
     this.listMutations = mutations
-    this.notifier.markDirty()
+    this.invalidateList()
     this.listInflight = (async () => {
       try {
         const result = await this.remote.session.list({})
@@ -452,7 +461,7 @@ export class SessionManager {
         if (this.listMutations === mutations) {
           this.listMutations = null
           this.listInflight = null
-          this.notifier.markDirty()
+          this.invalidateList()
         }
       }
     })()
@@ -586,7 +595,7 @@ export class SessionManager {
     if (this.disposed) return
     this.listMutations?.push(mutation)
     this.summaries = applyMutation(this.summaries, mutation)
-    this.notifier.markDirty()
+    this.invalidateList()
   }
 
   // ---- Subscription API (for useSessionList) ----
@@ -632,7 +641,7 @@ export class SessionManager {
     const store = this.projectionStore(frame.sessionId)
     const seq = SessionSeq(frame.seq)
     for (const change of frame.changes) store.apply(change.key, change.val, seq)
-    this.notifier.markDirty()
+    this.invalidateProjection(frame.sessionId, store)
   }
 
   private replaceControlBaseline(baseline: SessionControlBaseline): void {
@@ -642,7 +651,7 @@ export class SessionManager {
       const asOfSeq = sessionSeqCursor(block.asOfSeq)
       store.seed({ ...block, asOfSeq })
     }
-    this.notifier.markDirty()
+    this.invalidateList()
   }
 
   /**
@@ -755,7 +764,58 @@ export class SessionManager {
     for (const parentSessionId of parents) void this.refreshProjections(parentSessionId)
   }
 
+  private invalidateList(): void {
+    this.rebuildList = true
+    this.notifier.markDirty()
+  }
+
+  private invalidateProjection(id: SessionId, store: ProjectionValueStore): void {
+    const previous = this.listSnapshotCache.projectionsBySession[id]
+    const values = store.values()
+    const load = this.projectionLoads.get(id)
+    // The store's batched callback may arrive after a synchronous snapshot read.
+    if (previous?.values === values && previous.state === (load?.state ?? 'idle')
+      && previous.error === (load?.error ?? null)) return
+    if (previous?.values.title !== values.title
+      || previous?.values.sessionListMetadata !== values.sessionListMetadata
+      || previous?.values.subagentCatalog !== values.subagentCatalog) {
+      this.invalidateList()
+      return
+    }
+    this.dirtyProjections.set(id, store)
+    this.notifier.markDirty()
+  }
+
+  /**
+   * @param base - projection index last consumed by the service.
+   * @returns Changed ids only for a direct, nonstructural successor of that index.
+   */
+  projectionChangesSince(base: SessionListSnapshot['projectionsBySession']): readonly SessionId[] | undefined {
+    return this.lastPatch?.base === base ? this.lastPatch.ids : undefined
+  }
+
+  private patchProjections(): SessionListSnapshot {
+    const previous = this.listSnapshotCache
+    const projectionsBySession = { ...previous.projectionsBySession }
+    let items: SessionListEntry[] | undefined
+    this.lastPatch = { base: previous.projectionsBySession, ids: [...this.dirtyProjections.keys()] }
+    for (const [id, store] of this.dirtyProjections) {
+      const values = store.values()
+      projectionsBySession[id] = { values, state: 'idle', error: null, ...this.projectionLoads.get(id) }
+      const index = this.itemPositions.get(id)
+      const listed = this.entryCache.get(id)
+      if (index === undefined || listed === undefined || listed.projectionValues === values) continue
+      const entry = { ...listed, projectionValues: values }
+      items ??= previous.items.slice()
+      items[index] = entry
+      this.entryCache.set(id, entry)
+    }
+    this.itemsCache = items ?? previous.items
+    return { ...previous, items: this.itemsCache, projectionsBySession }
+  }
+
   private buildListSnapshot(): SessionListSnapshot {
+    this.lastPatch = undefined
     const merged: TitledSessionSummary[] = this.summaries.map((summary) => {
       // List rows read the generic 'title' projection key (host-computed unit
       // value; there is no dedicated title frame).
@@ -786,9 +846,10 @@ export class SessionManager {
       this.entryCache.set(entry.sessionId, entry)
       return entry
     })
-    const itemIds = new Set(items.map(entry => entry.sessionId))
+    this.itemPositions.clear()
+    items.forEach((entry, index) => this.itemPositions.set(entry.sessionId, index))
     for (const id of this.entryCache.keys()) {
-      if (!itemIds.has(id)) this.entryCache.delete(id)
+      if (!this.itemPositions.has(id)) this.entryCache.delete(id)
     }
     const sameOrder = items.length === this.itemsCache.length && items.every((e, i) => e === this.itemsCache[i])
     if (!sameOrder) this.itemsCache = items

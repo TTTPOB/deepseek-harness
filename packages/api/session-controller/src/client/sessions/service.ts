@@ -282,7 +282,7 @@ export class ClientSessions implements ISessions {
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })
-    const disposeManagerProjection = this.manager.subscribe(() => { this.projectList() })
+    const disposeManagerProjection = this.manager.subscribe(() => { this.publishManagerList() })
     rootCtx.effect(() => async () => {
       this.closed = true
       disposeManagerProjection()
@@ -650,6 +650,27 @@ export class ClientSessions implements ISessions {
     this.scopes.set(id, record)
     ctx.effect(() => () => { this.retireScope(id, record, false) }, 'session-controller: exact generation')
     return record
+  }
+
+  private publishManagerList(): void {
+    const previous = this.list.getSnapshot()
+    const { projectionsBySession } = this.manager.getListSnapshot()
+    if (previous.projectionsBySession === projectionsBySession) return
+    const changes = this.manager.projectionChangesSince(previous.projectionsBySession)
+    if (changes === undefined) {
+      this.projectList()
+      return
+    }
+    // Catalog labels and retained fallback rows already have their display metadata.
+    let byId: SessionListState['byId'] | undefined
+    for (const id of changes) {
+      const row = previous.byId[id]
+      const projectionValues = projectionsBySession[id]?.values
+      if (row === undefined || projectionValues === undefined || row.projectionValues === projectionValues) continue
+      byId ??= { ...previous.byId }
+      byId[id] = { ...row, projectionValues }
+    }
+    this.list.set({ ...previous, byId: byId ?? previous.byId, projectionsBySession })
   }
 
   /** Project the manager's list snapshot into the store (title derivation is display-only). */

@@ -80,6 +80,50 @@ async function feedList(b: Bench, rows: FeedRow[]): Promise<void> {
 }
 
 describe('list store projection', () => {
+  it('publishes one immutable batch for listed and catalog-only projection changes', async ({ bench }) => {
+    const b = bench()
+    const root = sid('root')
+    const child = sid('child')
+    const other = sid('other')
+    await feedList(b, [
+      { id: root, projections: { subagentCatalog: [{ id: child, createdAt: 1, mode: 'one-shot', label: 'Worker' }] } },
+      { id: other, projections: { title: 'Other' } },
+    ])
+    const list = b.svc.list
+    const before = list.getSnapshot()
+    const changed = vi.fn()
+    const unsubscribe = list.subscribe(changed)
+    const update = (sessionId: SessionId, key: string, seq: number) => {
+      b.svc.handleControlFrame({ type: 'projection', sessionId, changes: [{ key, val: { tokens: seq } }], seq })
+    }
+    update(root, 'sessionStats', 2)
+    update(child, 'liveTokenUsage', 3)
+    update(root, 'contextPressure', 4)
+    await Promise.resolve()
+    await Promise.resolve()
+    const after = list.getSnapshot()
+    expect(after.ids).toBe(before.ids)
+    expect(after.byId[other]).toBe(before.byId[other])
+    expect(after.projectionsBySession[other]).toBe(before.projectionsBySession[other])
+    expect(after.byId[child]).toMatchObject({ displayTitle: 'Worker', projectionValues: { liveTokenUsage: { tokens: 3 } } })
+    expect(after.byId[root]?.projectionValues).toBe(after.projectionsBySession[root]?.values)
+    expect(after.byId[root]?.projectionValues).toMatchObject({ sessionStats: { tokens: 2 }, contextPressure: { tokens: 4 } })
+    expect(before.byId[child]?.projectionValues).toBeUndefined()
+    expect(before.projectionsBySession[root]?.values).not.toHaveProperty('sessionStats')
+    update(root, 'sessionStats', 1)
+    await Promise.resolve()
+    expect(list.getSnapshot()).toBe(after)
+    expect(changed).toHaveBeenCalledOnce()
+    unsubscribe()
+
+    update(root, 'sessionStats', 5)
+    b.svc.handleControlFrame({ type: 'projection', sessionId: root, changes: [{ key: 'subagentCatalog', val: [] }], seq: 6 })
+    b.svc.handleSessionRemoved(other)
+    await Promise.resolve()
+    expect(list.getSnapshot().ids).toEqual([root])
+    expect(list.getSnapshot().byId[child]).toBeUndefined()
+    expect(list.getSnapshot().byId[root]?.projectionValues).toMatchObject({ sessionStats: { tokens: 5 } })
+  })
   it('publishes format-status changes and preserves a newer update over an in-flight list', async ({ bench }) => {
     const b = bench()
     const historical = {

@@ -51,6 +51,28 @@ function makeManager(
 }
 
 describe('SessionManager instances', () => {
+  it('patches the flattened position after a synchronous read without publishing twice', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    manager.handleSessionAdded(summary(S1))
+    manager.handleSessionAdded(summary(S2, { parentSessionId: S1, origin: 'subagent' }))
+    manager.handleControlFrame({ type: 'projection', sessionId: S1, changes: [{ key: 'title', val: 'Root' }], seq: 1 })
+    const before = manager.getListSnapshot()
+    await Promise.resolve()
+    let calls = 0
+    const unsubscribe = manager.subscribe(() => { calls++ })
+    manager.handleControlFrame({ type: 'projection', sessionId: S2, changes: [{ key: 'sessionStats', val: 1 }], seq: 1 })
+    const after = manager.getListSnapshot()
+    expect(after.items[0]).toBe(before.items[0])
+    expect(after.projectionsBySession[S1]).toBe(before.projectionsBySession[S1])
+    expect(after.items[1]).toMatchObject({ sessionId: S2, depth: 1, projectionValues: { sessionStats: 1 } })
+    expect(before.items[1]?.projectionValues).toBeUndefined()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(manager.getListSnapshot()).toBe(after)
+    expect(calls).toBe(1)
+    unsubscribe()
+  })
   it.for(['event', 'list'] as const)(
     'forgets running when an unretained identity disappears through a %s',
     async (source, { mock, remote }) => {
