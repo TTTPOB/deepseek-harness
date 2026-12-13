@@ -776,12 +776,6 @@ export class SessionManager {
     // The store's batched callback may arrive after a synchronous snapshot read.
     if (previous?.values === values && previous.state === (load?.state ?? 'idle')
       && previous.error === (load?.error ?? null)) return
-    if (previous?.values.title !== values.title
-      || previous?.values.sessionListMetadata !== values.sessionListMetadata
-      || previous?.values.subagentCatalog !== values.subagentCatalog) {
-      this.invalidateList()
-      return
-    }
     this.dirtyProjections.set(id, store)
     this.notifier.markDirty()
   }
@@ -800,7 +794,11 @@ export class SessionManager {
     let items: SessionListEntry[] | undefined
     this.lastPatch = { base: previous.projectionsBySession, ids: [...this.dirtyProjections.keys()] }
     for (const [id, store] of this.dirtyProjections) {
+      // A rename or history seed can land before the store's queued notification.
       const values = store.values()
+      const prior = previous.projectionsBySession[id]?.values
+      if (prior?.title !== values.title || prior?.sessionListMetadata !== values.sessionListMetadata
+        || prior?.subagentCatalog !== values.subagentCatalog) return this.buildListSnapshot()
       projectionsBySession[id] = { values, state: 'idle', error: null, ...this.projectionLoads.get(id) }
       const index = this.itemPositions.get(id)
       const listed = this.entryCache.get(id)

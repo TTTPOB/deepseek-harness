@@ -80,6 +80,40 @@ async function feedList(b: Bench, rows: FeedRow[]): Promise<void> {
 }
 
 describe('list store projection', () => {
+  it('reconciles a rename that lands while a projection read is queued', async ({ mock, start, onTestFinished }) => {
+    mock.load(sessionWorld)
+    const client = await start()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const svc = new ClientSessions(ctx, {
+      ...client.ctx.remote,
+      session: {
+        ...client.ctx.remote.session,
+        rename: () => Promise.resolve(ok({ title: 'New', seq: 3 })),
+        projections: () => Promise.resolve(ok({ kind: 'sequenced' as const, values: { title: 'New' }, asOfSeq: 3 })),
+      },
+    })
+    const id = sid('root')
+    const other = sid('other')
+    for (const sessionId of [id, other]) {
+      svc.handleSessionAdded({ sessionId, agentAvailable: true, blank: false, updatedAt: 1, running: false })
+    }
+    using reference = svc.retainAgentScope(id)
+    svc.handleControlFrame({ type: 'projection', sessionId: id, changes: [{ key: 'title', val: 'Old' }], seq: 1 })
+    await Promise.resolve()
+    const before = svc.list.getSnapshot()
+    const rename = reference.binding.session.rename('New')
+    svc.handleControlFrame({ type: 'projection', sessionId: other, changes: [{ key: 'sessionStats', val: 2 }], seq: 2 })
+    await Promise.all([rename, svc.refreshProjections(id)])
+    await Promise.resolve()
+    const after = svc.list.getSnapshot()
+    expect(after.byId[id]).toMatchObject({ displayTitle: 'New', title: 'New', projectionValues: { title: 'New' } })
+    expect(after.projectionsBySession[id]).toMatchObject({ state: 'ready', values: { title: 'New' } })
+    expect(after.byId[other]?.projectionValues).toMatchObject({ sessionStats: 2 })
+    expect(before.byId[id]).toMatchObject({ displayTitle: 'Old', title: 'Old', projectionValues: { title: 'Old' } })
+    expect(before.byId[other]?.projectionValues).toBeUndefined()
+  })
+
   it('publishes one immutable batch for listed and catalog-only projection changes', async ({ bench }) => {
     const b = bench()
     const root = sid('root')
