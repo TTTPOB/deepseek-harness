@@ -57,7 +57,7 @@ function readRawRange(source: string, start: number): RawRange | undefined {
   throw new RawSyntaxError(start, 'Unterminated raw string literal.')
 }
 
-function scanRawStrings(source: string, allowReturnOutsideFunction: boolean): RawRange[] {
+function scanRawStrings(source: string, allowReturnOutsideFunction: boolean) {
   // TS speculative parsing can revisit a token; offsets identify each literal once.
   const ranges = new Map<number, RawRange>()
   const RawParser = Parser.extend(tsPlugin(), (Base) => {
@@ -78,25 +78,29 @@ function scanRawStrings(source: string, allowReturnOutsideFunction: boolean): Ra
       }
     }
   })
-  RawParser.parse(source, {
+  const options = {
     ecmaVersion: 'latest', sourceType: 'script', locations: true,
     // All execution modes allow await. Sloppy script mode preserves legacy octal handling
     // by stripTypeScriptTypes; imports are left to the selected execution mode's stripper.
     allowReturnOutsideFunction, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
-  })
-  return [...ranges.values()].sort((a, b) => a.start - b.start)
-}
-
-function outerFirstRanges(source: string): RawRange[] {
-  const ranges: RawRange[] = []
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] !== '@') continue
-    const range = readRawRange(source, index)
-    if (!range) continue
-    ranges.push(range)
-    index = range.end - 1
+  } as const
+  let errorOffset: number | undefined
+  try {
+    RawParser.parse(source, options)
+  } catch (error: unknown) {
+    if (error instanceof RawSyntaxError) throw error
+    if (error instanceof SyntaxError && 'pos' in error && typeof error.pos === 'number') errorOffset = error.pos
+    // Node can accept syntax Acorn rejects. Scan tokens without enforcing grammar.
+    ranges.clear()
+    try {
+      const tokenizer = RawParser.tokenizer(source, options)
+      while (tokenizer.getToken().type !== tokTypes.eof) { /* ranges are recorded by the plugin */ }
+    } catch (lexicalError: unknown) {
+      // Leave the unread suffix to Node rather than rewriting text inside broken tokens.
+      if (lexicalError instanceof RawSyntaxError || !(lexicalError instanceof SyntaxError)) throw lexicalError
+    }
   }
-  return ranges
+  return { ranges: [...ranges.values()].sort((a, b) => a.start - b.start), errorOffset }
 }
 
 function replaceRawRanges(source: string, ranges: RawRange[]): string {
@@ -133,26 +137,19 @@ function diagnostic(source: string, offset: number, message: string): string {
 
 function prepareRawStrings(source: string, allowReturnOutsideFunction = true): { program: string; errorOffset?: number | undefined } {
   try {
-    return { program: replaceRawRanges(source, scanRawStrings(source, allowReturnOutsideFunction)) }
+    const { ranges, errorOffset } = scanRawStrings(source, allowReturnOutsideFunction)
+    return { program: replaceRawRanges(source, ranges), errorOffset }
   } catch (error: unknown) {
     if (error instanceof RawSyntaxError) throw new SyntaxError(diagnostic(source, error.start, error.message), { cause: error })
-    // Acorn is supplemental: a false rejection must not block a program Node accepts.
-    const errorOffset = error instanceof SyntaxError && 'pos' in error && typeof error.pos === 'number' ? error.pos : undefined
-    try {
-      return { program: replaceRawRanges(source, outerFirstRanges(source)), errorOffset }
-    } catch (rawError: unknown) {
-      if (rawError instanceof RawSyntaxError) {
-        throw new SyntaxError(diagnostic(source, rawError.start, rawError.message), { cause: rawError })
-      }
-      throw rawError
-    }
+    throw error
   }
 }
 
 /**
  * Convert raw literals in code tokens to templates, leaving other source bytes unchanged.
  * Acorn/TypeScript recognition preserves strings, comments, regex and template text; a parse
- * failure falls back to outer-first recognition. Structural newline omission preserves LF counts and ASI.
+ * failure falls back to tokenization up to the first lexical error.
+ * Structural newline omission preserves LF counts and ASI.
  * @param source - Model-written TypeScript before type stripping.
  * @returns Source with recognized raw literals replaced by uninterpolated templates.
  * @throws SyntaxError with the opening position when a raw literal is malformed.

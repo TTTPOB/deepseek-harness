@@ -199,15 +199,23 @@ describe('lexer-aware TypeScript recognition', () => {
     expect(value('"a @``b`` c"')).toBe('a @``b`` c')
   })
 
-  it('falls back when Acorn rejects syntax that type stripping accepts', () => {
-    // The supplemental parser checks duplicate declarations; Node's stripper does not.
-    const source = 'const x = 1; const x = 2; const t = @``ok``; return t'
-    expect(preprocessRawStrings(source + '; "@``text``"')).toContain('"`text`"')
-    expect(prepareProgram(source, 'function-body')).toContain('const t = `ok`')
+  it('keeps quoted markers intact when Node accepts syntax the parser rejects', () => {
+    const source = 'using x = null; return "@<<NAME";'
+    expect(prepareProgram(source, 'function-body')).toBe(source)
+    const duplicate = 'const x = 1; const x = 2; const t = @``ok``; return "@``text``" + t'
+    expect(prepareProgram(duplicate, 'function-body')).toContain('const t = `ok`; return "@``text``" + t')
   })
 
-  it('uses outer-first conversion after a supplemental parser failure', () => {
-    const source = 'const broken = ; const t = @``ok``'
-    expect(preprocessRawStrings(source)).toBe('const broken = ; const t = `ok`')
+  it('tokenizes past a parse error without rewriting comments, templates or regex', () => {
+    const prefix = 'const marker = "@<<END"; const bad = ; // use @<<END here\n/* @<< */ /@<<A/.test(`@<<NAME`); '
+    const source = prefix + 'const t = @<<END\nhello\nEND'
+    expect(preprocessRawStrings(source)).toBe(prefix + 'const t = ' + preprocessRawStrings('@<<END\nhello\nEND'))
+    expect(() => prepareProgram(source, 'function-body')).toThrow('SyntaxError at 1:38:')
+  })
+
+  it('stops at a lexical failure without guessing where the broken string ends', () => {
+    const source = 'const x = @``ok``; const s = "@<<bad'
+    expect(preprocessRawStrings(source)).toBe('const x = `ok`; const s = "@<<bad')
+    expect(() => prepareProgram(source, 'function-body')).toThrow('SyntaxError at 1:30:')
   })
 })
