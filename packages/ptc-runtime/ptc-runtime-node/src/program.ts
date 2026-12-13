@@ -130,7 +130,7 @@ function replaceRawRanges(source: string, ranges: RawRange[]): string {
 function diagnostic(source: string, offset: number, message: string): string {
   const { line, column } = getLineInfo(source, offset)
   const label = String(line)
-  const text = source.split(/\r\n|[\n\r\u2028\u2029]/)[line - 1] ?? ''
+  const [text] = source.slice(offset - column).split(/\r\n|[\n\r\u2028\u2029]/, 1)
   const padding = ' '.repeat(label.length)
   return `SyntaxError at ${line}:${column + 1}: ${message}\n  ${label} | ${text}\n  ${padding} | ${' '.repeat(column)}^`
 }

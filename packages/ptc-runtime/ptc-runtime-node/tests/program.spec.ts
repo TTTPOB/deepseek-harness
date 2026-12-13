@@ -1,5 +1,7 @@
 import { Script } from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { Parser } from 'acorn'
+import { describe, expect, it, vi } from 'vitest'
+import * as environment from '../src/environment.ts'
 import { prepareProgram, preprocessRawStrings } from '../src/program.ts'
 
 function value(source: string): unknown {
@@ -211,6 +213,31 @@ describe('lexer-aware TypeScript recognition', () => {
     const source = prefix + 'const t = @<<END\nhello\nEND'
     expect(preprocessRawStrings(source)).toBe(prefix + 'const t = ' + preprocessRawStrings('@<<END\nhello\nEND'))
     expect(() => prepareProgram(source, 'function-body')).toThrow('SyntaxError at 1:38:')
+  })
+
+  it('keeps a non-Error strip failure readable alongside the original location', () => {
+    const strip = vi.spyOn(environment, 'quietRuntimeCall').mockImplementation(() => {
+      throw 'strip failed'
+    })
+    try {
+      expect(() => prepareProgram('const x = 1;\r\nconst bad = ;\nnext()', 'script'))
+        .toThrow('SyntaxError at 2:13: strip failed\n  2 | const bad = ;\n    |             ^')
+    } finally { strip.mockRestore() }
+  })
+
+  it('does not hide tokenizer failures behind a source diagnostic', () => {
+    const failure = new Error('tokenizer unavailable')
+    const tokenizer = vi.spyOn(Parser, 'tokenizer').mockImplementation(() => { throw failure })
+    try {
+      expect(() => prepareProgram('const broken = ;', 'function-body')).toThrow(failure)
+    } finally { tokenizer.mockRestore() }
+  })
+
+  it('recovers named text when the supplemental parser fails without a position', () => {
+    const parse = vi.spyOn(Parser.prototype, 'parse').mockImplementation(() => { throw new Error('parser unavailable') })
+    try {
+      expect(value('@<<END\nhello\nEND')).toBe('hello')
+    } finally { parse.mockRestore() }
   })
 
   it('stops at a lexical failure without guessing where the broken string ends', () => {
