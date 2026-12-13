@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { plan, root } from './daily-driver-plan.mjs'
+import { verifiedArtifacts } from './daily-driver-verify.mjs'
 import { artifactClosure } from './daily-driver-artifacts.mjs'
 
 const [command, selection, ...directories] = process.argv.slice(2)
@@ -21,7 +23,7 @@ function prepare() { source('install') }
 function verify() {
   node(['--test', 'scripts/daily-driver-source.test.mjs', 'scripts/daily-driver.test.mjs'])
   pnpm(['run', 'build:native-system'])
-  pnpm(['exec', 'vitest', 'run', '--maxWorkers=2', ...checks.tests])
+  pnpm(['exec', 'vitest', 'run', process.env.CI === 'true' ? '--maxWorkers=4' : '--maxWorkers=2', ...checks.tests])
 }
 function build() { source('build') }
 function smoke() {
@@ -46,15 +48,21 @@ function releaseIdentity() {
 if (command === 'release') {
   assert(process.env.GH_REPO, 'Set GH_REPO to the release repository')
   const tag = releaseIdentity()
-  prepare()
-  verify()
-  build()
-  smoke()
-  const assets = checks.selected.map(checks.artifact)
-  const sums = join(root, 'dist/daily-driver/SHA256SUMS')
+  const sha = git(['rev-parse', 'HEAD'])
+  const output = join(root, 'dist/daily-driver-release')
+  using verified = mkdtempDisposableSync(join(tmpdir(), 'daily-driver-verified-'))
+  const runId = verifiedArtifacts(process.env.GH_REPO, sha, selection, checks, verified.path)
+  mkdirSync(output, { recursive: true })
+  const assets = checks.selected.map(pkg => {
+    const name = basename(checks.artifact(pkg))
+    const target = join(output, name)
+    copyFileSync(join(verified.path, name), target)
+    return target
+  })
+  const sums = join(output, 'SHA256SUMS')
   writeFileSync(sums, assets.map(path => `${createHash('sha256').update(readFileSync(path)).digest('hex')}  ${basename(path)}\n`).join(''))
   run('gh', ['release', 'create', tag, ...assets, sums, '--verify-tag', '--title', tag, '--latest=false',
-    '--notes', `${selection} packages from source ${git(['rev-parse', 'HEAD'])}. Packages: ${checks.selected.map(pkg => `${pkg.name}@${pkg.version}`).join(', ')}. Installation and Host activation require separate authorization.`])
+    '--notes', `${selection} packages from source ${sha}, Verify run ${runId}. Packages: ${checks.selected.map(pkg => `${pkg.name}@${pkg.version}`).join(', ')}. Installation and Host activation require separate authorization.`])
 } else {
   ({ prepare, verify, build, smoke })[command]()
 }

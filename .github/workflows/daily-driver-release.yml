@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       selection:
-        description: Current capability to validate
+        description: Verified capability to publish
         type: choice
         required: true
         default: session-query
@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: daily-driver-release
@@ -37,22 +38,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Prepare Linux sandbox for PTC runtime tests
-        if: inputs.selection == 'core'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq bubblewrap
-          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent -- true
-      - name: Validate, build, smoke and publish immutable assets
+          package-manager-cache: false
+      - name: Publish immutable assets from the successful push verification
         env:
           SELECTION: ${{ inputs.selection || 'session-query' }}
           RELEASE_TAG: ${{ inputs.tag }}
@@ -67,5 +57,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: daily-driver-release-artifacts
-          path: dist/daily-driver/*
+          path: dist/daily-driver-release/*
           if-no-files-found: error

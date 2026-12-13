@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-13-daily-driver-verified-releases.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/process/2026-12-13-daily-driver-verified-releases.md
+/agent-note-publish-the-tarballs-checked-by-daily-driver-verify:
+  en: 1a68bd274356bdf3
+  zh: aaa4d7942429e36c
+/agent-note-publish-the-tarballs-checked-by-daily-driver-verify/problem:
+  en: d8deb372bd87fc89
+  zh: a5a81e45023c8a21
+/agent-note-publish-the-tarballs-checked-by-daily-driver-verify/decision:
+  en: 115a831fd7d6b11e
+  zh: d8c806739d950d89
+/agent-note-publish-the-tarballs-checked-by-daily-driver-verify/alternatives-considered:
+  en: 4c589452d370c09e
+  zh: fb02ef4f2c5c7d2d
+/agent-note-publish-the-tarballs-checked-by-daily-driver-verify/consequences:
+  en: f1228bf392bea4f4
+  zh: 63617600c2f4e3e1

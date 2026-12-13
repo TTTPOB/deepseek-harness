@@ -85,5 +85,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: daily-driver-verify-${{ matrix.selection }}
-          path: dist/daily-driver/*
+          path: dist/daily-driver/*.tgz
+          overwrite: true
           if-no-files-found: error
