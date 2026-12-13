@@ -117,12 +117,14 @@ interface ToolArgsMap {
   exit_worktree: Record<string, JsonValue>;
   /** Read the current session goal, including the id and revision that update_goal requires. */
   get_goal: Record<string, JsonValue>;
-  /** Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. Returns up to 100 paths in modification-time order; a larger result keeps the first paths and reports where the complete list was saved. */
+  /** Find files, not directories, including hidden files. Respects ignore files by default and always excludes VCS metadata. Returns up to 100 paths in modification-time order; a larger result keeps the first paths and reports where the complete list was saved. */
   glob: {
-    /** Glob pattern to match file paths against (e.g. "**\/*.ts", "src/**\/*.test.js"). A pattern with no "/" matches the basename at any depth, so "*" and "*.ts" both search the whole tree; include a separator to anchor the depth. */
+    /** Glob relative to path. "*.ts" matches at any depth, "./*.ts" only directly under path, and "src/**\/*.ts" anywhere under src. */
     pattern: string;
-    /** Directory to search in. Defaults to the session workspace; a relative path resolves against it. */
+    /** Directory to search in (default: workspace). Patterns are relative to this directory, but returned paths are workspace-relative. With path "app", use "src/*.ts", not "app/src/*.ts". */
     path?: string;
+    /** Set true to include files ignored by .gitignore, .ignore or .rgignore (default: false). */
+    noIgnore?: boolean;
   } & Record<string, JsonValue>;
   /** Search file contents with a ripgrep regular expression. Returns matching lines with line numbers, grouped by file. Returns up to 250 matches; a larger result reports where the complete match list was saved. */
   grep: {
