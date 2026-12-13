@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-13-glob-search-root-and-ignores.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-13-glob-search-root-and-ignores.md
+/agent-note-match-glob-patterns-from-the-search-root-without-overriding-ignore-rules:
+  en: 9e8accfee1db719d
+  zh: 5c5583ff4a26aa39
+/agent-note-match-glob-patterns-from-the-search-root-without-overriding-ignore-rules/problem:
+  en: 4872925c0a373e33
+  zh: ee98245b0a4082cd
+/agent-note-match-glob-patterns-from-the-search-root-without-overriding-ignore-rules/decision:
+  en: 9b415dde5d6b051a
+  zh: df9a1e968be329b9
+/agent-note-match-glob-patterns-from-the-search-root-without-overriding-ignore-rules/alternatives-considered:
+  en: 203a2cd87fffdaeb
+  zh: 8942b53f143f8b37
+/agent-note-match-glob-patterns-from-the-search-root-without-overriding-ignore-rules/consequences:
+  en: 4b33a4d9927a36ed
+  zh: 36193a03df9f6443
