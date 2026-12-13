@@ -81,7 +81,7 @@ it('skips catalog scans on projection loads without resetting live status to the
   b.list.set({ ...list, structureVersion: 0 })
   const service = b.status()
   b.emitStatus(id, true)
-  const scan = vi.fn(Reflect.ownKeys)
+  const scan = vi.fn((rows: SessionListState['byId']) => Reflect.ownKeys(rows))
   const getSnapshot = b.list.getSnapshot
   const spy = vi.spyOn(b.list, 'getSnapshot').mockImplementation(() => ({
     ...getSnapshot(), byId: new Proxy(list.byId, { ownKeys: scan }),

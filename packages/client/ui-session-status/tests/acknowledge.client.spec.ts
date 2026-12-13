@@ -88,7 +88,7 @@ it('skips main-view scans on projection loads but acknowledges the selected Sess
   const list = b.list.getSnapshot()
   b.list.set({ ...list, structureVersion: 0 })
   await b.paint()
-  const scan = vi.fn(Reflect.ownKeys)
+  const scan = vi.fn((rows: SessionListState['byId']) => Reflect.ownKeys(rows))
   const getSnapshot = b.list.getSnapshot
   const spy = vi.spyOn(b.list, 'getSnapshot').mockImplementation(() => ({
     ...getSnapshot(), byId: new Proxy(list.byId, { ownKeys: scan }),

@@ -222,7 +222,7 @@ describe('SubagentHeaderLineage', () => {
     const header = () => <SubagentHeaderLineage {...input} lineageSessionId={CHILD} useSessions={useSessions} />
     const view = render(header())
     const ownKeys = vi.fn(Reflect.ownKeys)
-    state = { ...state, projectionsBySession: new Proxy({ ...initial.projectionsBySession }, { ownKeys }) }
+    state = { ...state, projectionsBySession: new Proxy<SessionListState['projectionsBySession']>({ ...initial.projectionsBySession }, { ownKeys }) }
     view.rerender(header())
     expect(screen.getByRole('button', { name: '切换子智能体：worker' })).toBeTruthy()
     expect(ownKeys).not.toHaveBeenCalled()
