@@ -83,6 +83,29 @@ function harness({ manual = false, completedTurn = 1, selected = true, ready = t
   return { ctx, id, state, body, lifecycle, list, mark, paint, focus, visible, session, record, select, rebind }
 }
 
+it('skips main-view scans on projection loads but acknowledges the selected Session when its body arrives', async () => {
+  const b = harness({ selected: false })
+  const list = b.list.getSnapshot()
+  b.list.set({ ...list, structureVersion: 0 })
+  await b.paint()
+  const scan = vi.fn(Reflect.ownKeys)
+  const getSnapshot = b.list.getSnapshot
+  const spy = vi.spyOn(b.list, 'getSnapshot').mockImplementation(() => ({
+    ...getSnapshot(), byId: new Proxy(list.byId, { ownKeys: scan }),
+  }))
+  b.list.set({ ...list, structureVersion: 0,
+    projectionsBySession: { [b.id]: { state: 'loading', values: {}, error: null } } })
+  spy.mockRestore()
+  expect(scan).not.toHaveBeenCalled()
+  b.record({ completedTurn: 2 })
+  b.list.set({ ...list, structureVersion: 1, byId: { [b.id]: { ...list.byId[b.id]!, retainedBy: { mainView: 1 } } } })
+  await b.paint()
+  expect(b.mark).not.toHaveBeenCalled()
+  b.body(2)
+  await b.paint()
+  expect(b.mark).toHaveBeenCalledWith(b.id, 2, false)
+})
+
 it('waits for a focused visible main view and an open Session before acknowledging', async () => {
   const b = harness()
   b.visible.mockReturnValue('hidden')

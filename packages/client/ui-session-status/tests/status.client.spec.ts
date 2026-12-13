@@ -73,6 +73,32 @@ function bench() {
   }
 }
 
+it('skips catalog scans on projection loads without resetting live status to the list baseline', () => {
+  const b = bench()
+  const id = sessionId('active')
+  b.row(id)
+  const list = b.list.getSnapshot()
+  b.list.set({ ...list, structureVersion: 0 })
+  const service = b.status()
+  b.emitStatus(id, true)
+  const scan = vi.fn(Reflect.ownKeys)
+  const getSnapshot = b.list.getSnapshot
+  const spy = vi.spyOn(b.list, 'getSnapshot').mockImplementation(() => ({
+    ...getSnapshot(), byId: new Proxy(list.byId, { ownKeys: scan }),
+  }))
+  b.list.set({ ...list, structureVersion: 0,
+    projectionsBySession: { [id]: { state: 'loading', values: {}, error: null } } })
+  spy.mockRestore()
+  expect(scan).not.toHaveBeenCalled()
+  expect(service.getSnapshot().get(id)?.running).toBe(true)
+  const interaction = pendingQuestion(id)
+  b.pending.set(new Map([[id, interaction]]))
+  expect(service.getSnapshot().get(id)?.pendingInteraction).toBe(interaction)
+  b.pending.set(new Map())
+  b.list.set({ ...list, structureVersion: 1, ids: [], byId: {} })
+  expect(service.getSnapshot().has(id)).toBe(false)
+})
+
 describe('Session running status', () => {
   it('keeps synthetic-row status unknown until an event or Host baseline establishes it', () => {
     const b = bench()

@@ -83,14 +83,21 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
       subscribe: listener => reading.state.subscribe(listener),
     }
     ctx.effect(() => {
-      const disposeStatus = sessions.list.subscribe(() => { this.reconcileStatus() })
+      let structureVersion: number | undefined
+      const update = (): void => {
+        const list = sessions.list.getSnapshot()
+        if (structureVersion !== undefined && structureVersion === list.structureVersion) return
+        structureVersion = list.structureVersion
+        this.reconcileStatus(list)
+      }
+      const disposeStatus = sessions.list.subscribe(update)
       const disposeRemoteStatus = ctx.remote.$on('api-session/status', (sessionId, running) => {
         this.observeRunning(sessionId, running)
       })
       const disposePending = pendingInteractions.subscribe(() => { this.publishStatus() })
       const disposeReading = reading.state.subscribe(() => { this.publishStatus() })
       const disposeView = watchViewVisibility(() => { this.publishStatus() })
-      this.reconcileStatus()
+      update()
       return () => {
         disposeStatus()
         disposeRemoteStatus()
@@ -133,8 +140,7 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
     this.publishStatus()
   }
 
-  private reconcileStatus(): void {
-    const list = this.sessions.list.getSnapshot()
+  private reconcileStatus(list: SessionListState): void {
     const present = new Set(Object.keys(list.byId) as SessionId[])
     // Subagent catalog rows and retained subagent fallback rows do not establish Host running state.
     for (const id of list.ids) {

@@ -55,8 +55,11 @@ export function installReadingAcknowledgements(ctx: Context, sessions: Pick<ISes
     const snapshot = reading.state.getSnapshot()
     if (snapshot.ready && entered !== undefined && !snapshot.items[entered]?.manualUnread) entered = undefined
   }
+  let structureVersion: number | undefined
   const update = (): void => {
     const list = sessions.list.getSnapshot()
+    if (structureVersion !== undefined && structureVersion === list.structureVersion) return
+    structureVersion = list.structureVersion
     const id = Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)?.id
     const next = id === undefined ? undefined : sessions.binding(id)
     if (id !== selected || next !== binding) {
