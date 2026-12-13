@@ -20,7 +20,11 @@ Filtering out token statistics would hide values from list subscribers. Delaying
 
 ## Consequences
 
-An isolated Node source run used 2,851 synthetic Sessions, nine active. After two warmups, five runs each rotated 30 separate `sessionStats` updates across the active Sessions. Median total time fell from 575.37 to 253.26 ms. A separate V8 `--trace-gc-nvp` run estimated 422.81 versus 174.55 MiB allocated, not resident memory or Edge measurements. Calls per run to `buildListSnapshot` and `projectList` each fell from 30 to zero. The real `reconcileStatus` still ran 30 times. Simulated React subscriptions still invoked `deriveGroups` 30 times and sidebar counts 60 times. Title changes, additions and removals still took the full path.
+An isolated Node source experiment compared full rebuilds (A) with incremental updates (B) in three pairs: AB, BA, AB. Each batch used a separate process with the same dependencies, 2,851 synthetic Sessions and nine active Sessions. After two warmup rounds, each batch measured five rounds of 30 separate `sessionStats` updates rotating across the active Sessions.
+
+The three pairs of median times for A versus B were 423.84 vs 242.33, 381.49 vs 235.88 and 439.22 vs 228.93 ms. Pooling 15 rounds per version, the median per 30 updates fell from 405.60 to 237.41 ms (−41.47%). A separate V8 `--trace-gc-nvp` run estimated 422.81 versus 174.52 MiB allocated. These figures do not measure resident memory or Edge performance.
+
+Per round, calls to `buildListSnapshot` and `projectList` each fell from 30 to zero, while incremental updates rose from zero to 30. The real `reconcileStatus` still ran 30 times. Simulated React subscriptions still invoked `deriveGroups` 30 times and sidebar counts 60 times. Title changes, additions and removals still took the full path.
 
 The Client still shallow-copies the projection index and, when rows change, the affected list containers. This takes linear time in the container sizes. It retains one previous projection index and a position per listed Session, but allocates new summaries only for affected rows on incremental updates.
 
