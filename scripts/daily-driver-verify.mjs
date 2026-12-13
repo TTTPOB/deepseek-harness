@@ -7,12 +7,15 @@ import { basename, join } from 'node:path'
 import { artifactClosure } from './daily-driver-artifacts.mjs'
 import { selections } from './daily-driver-plan.mjs'
 
+const recovery = 'Rerun the original push Verify while GitHub permits it. Otherwise push a new commit, ' +
+  'wait for full verification and use a new tag; never move the old tag.'
+
 /** Select only a completed push of the release commit in this repository. */
 export function selectRun(runs, sha, repo) {
   const run = runs.find(item => item.path === '.github/workflows/daily-driver-verify.yml' &&
     item.head_repository?.full_name === repo && item.head_sha === sha && item.head_branch === 'daily-driver' &&
     item.event === 'push' && item.status === 'completed' && item.conclusion === 'success')
-  assert(run, `No successful daily-driver push Verify for ${sha}`)
+  assert(run, `No successful daily-driver push Verify for ${sha}. ${recovery}`)
   return run.id
 }
 
@@ -27,7 +30,8 @@ export function requireJobs(jobs) {
 export function verifiedArtifacts(repo, sha, selection, checks, directory) {
   const api = `repos/${repo}/actions`
   const get = path => JSON.parse(execFileSync('gh', ['api', `${api}/${path}`], { encoding: 'utf8' }))
-  const query = `branch=daily-driver&event=push&status=success&head_sha=${sha}`
+  // Server-side status filtering can miss a successful rerun after a failed first attempt.
+  const query = `branch=daily-driver&event=push&head_sha=${sha}`
   const runs = get(`workflows/daily-driver-verify.yml/runs?${query}`).workflow_runs
   const runId = selectRun(runs, sha, repo)
   requireJobs(get(`runs/${runId}/jobs`).jobs)
@@ -36,7 +40,7 @@ export function verifiedArtifacts(repo, sha, selection, checks, directory) {
   const [artifact] = artifacts
   assert(artifacts.length === 1 && artifact.name === name && !artifact.expired &&
     artifact.workflow_run.id === runId && artifact.workflow_run.head_sha === sha,
-  `Expected one unexpired ${name} from Verify run ${runId}; rerun Verify on ${sha}`)
+    `Expected one unexpired ${name} from Verify run ${runId}. ${recovery}`)
 
   const archive = join(directory, 'verify.zip')
   const fd = openSync(archive, 'w')

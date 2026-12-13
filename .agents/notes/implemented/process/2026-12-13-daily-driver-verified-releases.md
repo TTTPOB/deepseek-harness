@@ -10,11 +10,11 @@ Rebuilding during release repeats dependency installation, tests, packaging and 
 
 ## Decision
 
-[Release](../../../../.github/workflows/daily-driver-release.yml) uses only a successful [Verify](../../../../.github/workflows/daily-driver-verify.yml) push on `daily-driver` in the same repository at the tagged commit. Typecheck and every capability must pass. Release checks the selected archive against GitHub’s digest and every tarball against the checkout before publishing the requested subset. Verify allows four Vitest workers in CI and two locally; package builds stay sequential.
+[Release](../../../../.github/workflows/daily-driver-release.yml) uses only a successful [Verify](../../../../.github/workflows/daily-driver-verify.yml) push on `daily-driver` in the same repository at the tagged commit. GitHub’s success filter can omit a run whose first attempt failed, so Release checks the returned status and conclusion locally. Typecheck and every capability must pass. Release checks the selected archive against GitHub’s digest and every tarball against the checkout before publishing the requested subset. Verify allows four Vitest workers in CI and two locally; package builds stay sequential.
 
 ## Alternatives considered
 
-**Build on a cache miss.** This would publish bytes outside the successful push run. Missing, expired or invalid artifacts stop publication; rerun Verify for the same push.
+**Build on a cache miss.** This would publish bytes outside the successful push run. Missing, expired or invalid artifacts stop publication. Rerun Verify for the same push only while GitHub permits it. After that window closes, push a new commit, complete full verification and use a new tag without moving the old one.
 
 **Use a manual check.** It exercises only one capability, so it cannot establish that the whole matrix passed.
 

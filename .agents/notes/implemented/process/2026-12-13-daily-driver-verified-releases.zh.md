@@ -10,11 +10,11 @@ Status: implemented
 
 ## 决策
 
-[Release](../../../../.github/workflows/daily-driver-release.yml) 仅使用同仓库 `daily-driver` 分支推送标签所指提交时成功的 [Verify](../../../../.github/workflows/daily-driver-verify.yml) 运行。类型检查和所有能力组都必须通过。Release 按 GitHub 摘要核验所选归档，逐个对照检出源码检查 tarball，再发布指定子集。Verify 的 Vitest 在 CI 最多使用四个 worker，本地最多两个；包仍按顺序构建。
+[Release](../../../../.github/workflows/daily-driver-release.yml) 仅使用同仓库 `daily-driver` 分支推送标签所指提交时成功的 [Verify](../../../../.github/workflows/daily-driver-verify.yml) 运行。GitHub 的成功筛选条件可能漏掉首次失败后重跑成功的运行，因此 Release 在本地检查返回的状态和结论。类型检查和所有能力组都必须通过。Release 按 GitHub 摘要核验所选归档，逐个对照检出源码检查 tarball，再发布指定子集。Verify 的 Vitest 在 CI 最多使用四个 worker，本地最多两个；包仍按顺序构建。
 
 ## 考虑过的替代方案
 
-**缓存未命中时构建。** 这会发布成功推送检查之外生成的字节。产物缺失、过期或无效时停止发布，需重跑同一次推送的 Verify。
+**缓存未命中时构建。** 这会发布成功推送检查之外生成的字节。产物缺失、过期或无效时停止发布。仅在 GitHub 允许重跑的期限内重跑同一次推送的 Verify。超期后需推送新提交，完成全套验证并使用新标签，不移动旧标签。
 
 **使用手动检查。** 手动检查只运行一个能力组，无法确认整个矩阵都已通过。
 

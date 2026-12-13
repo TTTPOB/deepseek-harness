@@ -186,7 +186,7 @@ test('a release requires a matching push with every capability and typecheck suc
   }
 })
 
-test('dependency-free release checks the entire download but publishes only the selected original bytes', async t => {
+test('dependency-free release finds a successful rerun, checks the entire download and publishes only selected bytes', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'daily-driver-publish-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
   const selection = 'access'
@@ -209,7 +209,11 @@ const [, , command, path, ...args] = process.argv
 if (command === 'release' && path === 'view') process.exit(1)
 if (command === 'release' && path === 'create') writeFileSync('published', JSON.stringify(args))
 else if (path.includes('/git/ref/')) console.log('fixture')
-else if (path.includes('/workflows/daily-driver-verify.yml/runs?')) console.log(JSON.stringify({ workflow_runs: [${JSON.stringify(push)}] }))
+else if (path.includes('/workflows/daily-driver-verify.yml/runs?')) {
+  // GitHub can omit a successful rerun when filtering by the original conclusion.
+  const filtered = new URL(path, 'https://api.github.com').searchParams.has('status')
+  console.log(JSON.stringify({ workflow_runs: filtered ? [] : [{ ...${JSON.stringify(push)}, run_attempt: 2 }] }))
+}
 else if (path.endsWith('/runs/${push.id}/jobs')) console.log(JSON.stringify({ jobs: ${JSON.stringify(jobs)} }))
 else if (path.endsWith('/runs/${push.id}/artifacts?name=daily-driver-verify-${selection}')) {
   const digest = 'sha256:' + createHash('sha256').update(readFileSync('bundle.zip')).digest('hex')
