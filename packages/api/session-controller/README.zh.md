@@ -87,6 +87,8 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
 <a id="client-references"></a>
 ## Client 引用
 
+同一列表 store 的两个快照都有 `SessionListState.structureVersion` 且值相等时，`ids` 顺序、`byId` 成员、除 `projectionValues` 外的摘要字段、`phase` 和 `subagentCatalog` 内容均不变。完整发布列表或修改行的 `retainedBy` 会推进版本。纯投影补丁（包括读取状态变化）保留版本。任一快照缺少版本时重新计算。即使版本相同，也要从最新快照读取实时投影及其加载状态。
+
 投影更新未改变标题、列表元数据或子代理目录时，可以只更新对应行，保留其他摘要和有序 ID 列表的引用。显式读取投影时，即使投影值不变，也会发布加载中和读取完成的状态。
 
 `sessions.retain(target, { source, connection?, facets?, signal? })` 立即获取一个精确 Client generation 的引用，并启动其共享的首次历史打开。目标是已知 Session id 或持久的直接父子 subagent 地址；Host 在打开历史时校验显式地址。返回引用支持幂等的 `release()` 和 `Symbol.dispose`；其 `ready` Promise 跟随共享的 `Session.open()` 结果，并在该次尝试结算时解析为确切 binding，包括 Remote failure 以 `openState: 'error'` 表示的情况。仅当 `Session.open()` 拒绝、等待方取消或引用提前释放时，`ready` 才拒绝。取消一个等待方不会取消其他 owner 的打开。`sessions.using(target, options, operation)` 等待该次结算，持有引用直到回调结束，并传播被拒绝的就绪与回调失败。

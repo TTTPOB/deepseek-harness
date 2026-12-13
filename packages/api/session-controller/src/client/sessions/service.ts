@@ -60,6 +60,8 @@ export interface SessionSummary {
 
 /** Catalog metadata and local source counts; catalog membership owns no Client generation. */
 export interface SessionListState {
+  /** Equal defined versions on one list preserve ids, phase, subagent catalogs and all row fields except projectionValues. */
+  readonly structureVersion?: number
   /** Host list order; every id has a matching byId row in the same snapshot. */
   ids: SessionId[]
   /** Host/catalog rows plus retained subagent fallbacks; only `ids` expresses Host-list membership. */
@@ -262,6 +264,7 @@ export class ClientSessions implements ISessions {
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT
   /** Catalog metadata and local reference-source projection. */
   readonly list: SnapshotStore<SessionListState>
+  private structureVersion = 0
   /** The object-layer instance cluster and frame dispatch entry. */
   private readonly manager: SessionManager
   private readonly scopes = new Map<SessionId, ScopeRecord>()
@@ -280,7 +283,7 @@ export class ClientSessions implements ISessions {
   ) {
     this.manager = new SessionManager(remote)
     this.list = createSnapshotStore<SessionListState>({
-      ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
+      structureVersion: this.structureVersion, ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })
     const disposeManagerProjection = this.manager.subscribe(() => { this.publishManagerList() })
     rootCtx.effect(() => async () => {
@@ -611,7 +614,11 @@ export class ClientSessions implements ISessions {
     const row = state.byId[id]
     const retainedBy = this.retentionSnapshot(id).retainedBy
     if (row !== undefined && row.retainedBy !== retainedBy) {
-      this.list.set({ ...state, byId: { ...state.byId, [id]: { ...row, retainedBy } } })
+      this.list.set({
+        ...state,
+        structureVersion: ++this.structureVersion,
+        byId: { ...state.byId, [id]: { ...row, retainedBy } },
+      })
     }
     const observer = this.retainObservers.get(id)
     const snapshot = this.retentionSnapshot(id)
@@ -746,7 +753,7 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       }
     }
-    this.list.set({ ids, byId, phase, projectionsBySession })
+    this.list.set({ structureVersion: ++this.structureVersion, ids, byId, phase, projectionsBySession })
   }
 
   private startScopeDrop(

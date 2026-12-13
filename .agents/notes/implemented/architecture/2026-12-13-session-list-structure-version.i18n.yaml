@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-13-session-list-structure-version.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-13-session-list-structure-version.md
+/agent-note-reusing-session-list-structure-across-projection-updates:
+  en: 689cc0de53639af9
+  zh: bddd651706ede371
+/agent-note-reusing-session-list-structure-across-projection-updates/problem:
+  en: 23529094aca2836f
+  zh: a9ad8cc384a1567c
+/agent-note-reusing-session-list-structure-across-projection-updates/decision:
+  en: 0c9830db1cb02763
+  zh: c047c1e6b757a464
+/agent-note-reusing-session-list-structure-across-projection-updates/alternatives-considered:
+  en: 17016bad2f2f4c45
+  zh: fcdc9a20b102c8af
+/agent-note-reusing-session-list-structure-across-projection-updates/consequences:
+  en: 25c555e21b92cefc
+  zh: a2dde091f510c22e
