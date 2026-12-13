@@ -382,7 +382,7 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
         required: true,
         description: 'Glob relative to path. "*.ts" matches at any depth, "./*.ts" only directly under path, and "src/**/*.ts" anywhere under src.',
       },
-      path: { type: 'string', description: 'Search root (default: workspace). With path "app", use "src/*.ts", not "app/src/*.ts". Results inside the workspace are workspace-relative.' },
+      path: { type: 'string', description: 'Directory to search in (default: workspace). Patterns are relative to this directory, but returned paths are workspace-relative. With path "app", use "src/*.ts", not "app/src/*.ts".' },
       noIgnore: { type: 'boolean', description: 'Set true to include files ignored by .gitignore, .ignore or .rgignore (default: false).' },
     },
     timeoutMs: caps.timeoutMs,

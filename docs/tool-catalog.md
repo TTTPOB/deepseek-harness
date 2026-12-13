@@ -1531,7 +1531,7 @@ Find files, not directories, including hidden files. Respects ignore files by de
     },
     "path": {
       "type": "string",
-      "description": "Search root (default: workspace). With path \"app\", use \"src/*.ts\", not \"app/src/*.ts\". Results inside the workspace are workspace-relative."
+      "description": "Directory to search in (default: workspace). Patterns are relative to this directory, but returned paths are workspace-relative. With path \"app\", use \"src/*.ts\", not \"app/src/*.ts\"."
     },
     "noIgnore": {
       "type": "boolean",
