@@ -19,6 +19,10 @@ const run = args => execFileSync('pnpm', ['--config.verify-deps-before-run=false
 if (command === 'install') {
   // Select the root importer, not its workspace dependency closure.
   const names = ['@deepseek-ai/dsh-typert-generator', '@deepseek-ai/node-addon-system-workspace', ...targets.map(target => target.name)]
+  // Fork-source tests also exercise the SQLite persistence backend outside the release set.
+  if (targets.some(target => target.path === 'packages/session/session-persistence-jsonl' || target.path === 'packages/api/session-controller')) {
+    names.push('@deepseek-ai/dsh-session-persistence-sqlite')
+  }
   run(['--filter', '@deepseek-ai/dsh-root', ...names.flatMap(name => ['--filter', `${name}...`]),
     'install', '--frozen-lockfile'])
 } else {

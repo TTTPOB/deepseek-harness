@@ -35,6 +35,9 @@ appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(2)) + '\\
     assert(install.includes('@deepseek-ai/dsh-root'))
     assert(!install.includes('@deepseek-ai/dsh-root...'))
     for (const pkg of packages) assert(install.includes(`${pkg.name}...`))
+    const sqlite = manifest('packages/session/session-persistence-sqlite')
+    assert(install.includes(`${sqlite.name}...`), 'fork-source tests need the SQLite backend and its dependencies')
+    assert(!calls.some(args => args.includes('pack') && args.includes('packages/session/session-persistence-sqlite')))
     const compiler = calls.find(args => args.includes('tsc-compat'))
     for (const directory of directories) assert(compiler.includes(`${directory}/tsconfig.json`))
     for (const pkg of packages) {
