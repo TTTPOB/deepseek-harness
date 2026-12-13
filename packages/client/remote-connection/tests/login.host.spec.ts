@@ -44,14 +44,15 @@ async function mount(url = 'https://login.example/ui/', protocol: 'http:' | 'htt
   onTestFinished(() => ctx.fiber.dispose())
   const routes: (WebRoute | WebResourceRoute)[] = []
   await ctx.plugin(MemoryCredentials)
-  ctx.provide('webServer', {
+  const server: Partial<WebServer> = {
     host: '127.0.0.1', protocol,
     registerIngress: () => () => {},
     register(route: WebRoute | WebResourceRoute) {
       routes.push(route)
       return () => { routes.splice(routes.indexOf(route), 1) }
     },
-  } as WebServer)
+  }
+  ctx.provide('webServer', server as WebServer)
   ctx.provide('webApp', { getAdvertisedUrl: () => url })
   await ctx.plugin(Connection, {
     trustedHosts: ['login.example', 'other.example', '127.login.example'],

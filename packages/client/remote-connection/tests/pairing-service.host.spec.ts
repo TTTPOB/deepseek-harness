@@ -771,8 +771,10 @@ it.each([
 it('captures the connection IP before awaiting the request body', async () => {
   const { onceRequest, create } = await mounted()
   onceRequest((request) => {
-    Object.defineProperty(request.socket, 'remoteAddress', { configurable: true, value: undefined })
-  })
+    request.once('resume', () => {
+      Object.defineProperty(request.socket, 'remoteAddress', { configurable: true, value: undefined })
+    })
+  }, true)
   expect((await create()).sourceIp).toBe('127.0.0.1')
 })
 
@@ -1050,7 +1052,9 @@ it.each(['disconnect', 'unload'] as const)('withholds an approved Cookie after %
 
 it('refuses a body that fails while being read', async () => {
   const { onceRequest, post, caller } = await mounted()
-  onceRequest((request) => { request.emit('error', new Error('body transport failure')) })
+  onceRequest((request) => {
+    request.once('resume', () => { request.emit('error', new Error('body transport failure')) })
+  }, true)
   const response = await post('request')
   expect(response.status).toBe(400)
   expect(await response.json()).toEqual({ status: 'invalid' })

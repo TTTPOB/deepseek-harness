@@ -157,6 +157,7 @@ describe('SidechatController.archiveUnused', () => {
       cursor: 2 as never,
       events: [],
       data: {} as never,
+      readEvents() { return this.events },
       retain() { return this },
       [Symbol.dispose]() {},
     })
@@ -191,6 +192,7 @@ describe('SidechatController.archiveUnused', () => {
       cursor: 0 as never,
       events: [],
       data: { readEvents: () => Promise.reject(new Error('corrupt slice')) } as never,
+      readEvents() { return this.events },
       retain() { return this },
       [Symbol.dispose]() {},
     })

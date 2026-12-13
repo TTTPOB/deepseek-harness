@@ -23,6 +23,8 @@ if (command === 'install') {
   if (targets.some(target => target.path === 'packages/session/session-persistence-jsonl' || target.path === 'packages/api/session-controller')) {
     names.push('@deepseek-ai/dsh-session-persistence-sqlite')
   }
+  // The tool catalog imports the IM integration through the shipped tool set.
+  if (targets.some(target => target.path === 'packages/core/tools')) names.push('@deepseek-ai/cordis-plugin-im-core')
   run(['--filter', '@deepseek-ai/dsh-root', ...names.flatMap(name => ['--filter', `${name}...`]),
     'install', '--frozen-lockfile'])
 } else {
