@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use `dsh-tool-fs-search` to give models `glob` file discovery and `grep` content search over a local workspace. Searches need no host `rg` installation or filesystem provider, return workdir-relative results, and include hidden and ignored files while excluding VCS metadata. Configurable caps bound inline output; with an optional spill store, capped results remain fully recoverable. A call that targets a non-local execution host searches that exec host's files instead. Choose the sibling `dsh-tool-fs` package for reading, writing, or editing files.
+Use `dsh-tool-fs-search` to give models `glob` file discovery and `grep` content search over a local workspace. Searches need no host `rg` installation or filesystem provider and return workdir-relative results. Configurable caps bound inline output; with an optional spill store, capped results remain fully recoverable. A call that targets a non-local execution host searches that exec host's files instead. Choose the sibling `dsh-tool-fs` package for reading, writing, or editing files.
 
 ## Table of Contents
 
@@ -47,8 +47,12 @@ A subprocess backend, then the tools; the spill backend is optional and makes ca
 
 | Tool | Arguments | Behavior |
 |---|---|---|
-| `glob` | `pattern`, `path?` | Finds files whose paths match a glob pattern, including hidden and ignored files but excluding VCS metadata; a pattern with no `/` matches basenames at any depth, so `*` matches the whole tree; complete results stay modification-time ordered |
+| `glob` | `pattern`, `path?`, `noIgnore?` | Matches files relative to the directory `path` (default: the current working directory) and orders complete results by modification time |
 | `grep` | `pattern`, `path?`, `include?` | Searches file contents with a ripgrep regex and returns matches grouped by file as `Line N: <preview>`; omitted or exact empty `include` applies no file filter; otherwise `include` is one positive glob, with whitespace-only values, comma-separated lists, and negated values rejected up front |
+
+For example, with `path: "app"`, `*.ts` matches basenames at any depth, `./*.ts` matches only files directly in `app`, and `src/*.ts` matches only files directly in `app/src`. Results inside the workspace remain workspace-relative, such as `app/src/main.ts`.
+
+`glob` includes hidden files and respects `.ignore`, `.rgignore`, and, in Git repositories, `.gitignore` by default. Set `noIgnore: true` to include ignored files while still excluding VCS metadata. If `path` explicitly names an ignored directory, ripgrep still enters it. Ignore rules that apply to files inside still take effect unless `noIgnore` is set to `true`.
 
 Routine budgets stay out of the model-facing schema: a model that needs surrounding context reads the matched file with `read`, and one that needs later results follows the returned spill locator's retrieval hint.
 
@@ -112,7 +116,7 @@ Local workspace discovery is naturally a process-backed `rg` workflow, and putti
 
 ### How a search runs
 
-Without an explicit `path`, `glob` prunes unrelated subtrees for patterns such as `packages/core/src/*.ts` when every directory component is a plain relative name outside VCS metadata. Ordered ripgrep globs exclude the tree, admit directories with the prefix's distinct names, then apply the original file pattern. Same-named directories elsewhere may also be traversed, but only the original pattern admits files. The added arguments are capped at 8 KiB; larger sets use the original traversal. The search root, path separators, symlink handling, matching, and modification-time ordering stay unchanged; other patterns retain the original traversal.
+`glob` starts traversal at the requested search root. For patterns such as `packages/core/*.ts`, it can exclude entries whose first character differs from the corresponding literal directory name at each level. These negative filters avoid overriding ignore rules with a positive `--glob`. The same pattern matcher checks search-root-relative paths with or without `noIgnore: true`.
 
 Each call resolves and starts the packaged binary through the shared [ripgrep library](../../util/ripgrep/README.md), which prepends `--no-config` to prevent configuration-driven preprocessors. Model-controlled values remain plain argv elements without shell quoting. Collect-mode budgets bound complete stdout and a stderr tail; a lossy stdout read fails as `SEARCH_RAW_OUTPUT_OVERFLOW` rather than parsing a silently-partial stream. The tools never read a raw spill path.
 

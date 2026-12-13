@@ -236,7 +236,9 @@ describe.each(kinds)('exec-host search %s', (_label, execHosts) => {
   afterAll(async () => { await ctx.fiber.dispose() })
 
   it.each([
-    // `glob` lists hidden and ignored files and leaves out VCS metadata.
+    [{ pattern: './*.ts', path: 'src' }],
+    [{ pattern: 'deep/*.ts', path: '<dir>/src' }],
+    [{ pattern: '*', noIgnore: true }],
     [{ pattern: '*' }],
     [{ pattern: '*.ts' }],
     [{ pattern: 'src/*.ts' }],

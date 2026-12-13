@@ -367,31 +367,23 @@ describe('config validation', () => {
 })
 
 describe('command construction (plain argv)', () => {
-  it('glob: fixed rg --files argv with the pattern and paired VCS excludes', () => {
-    expect(buildGlobCommand({ pattern: '**/*.ts' })).toEqual([
-      '--files',
-      '--glob=**/*.ts',
-      '--sort=modified',
+  it('glob: noIgnore still excludes VCS directories and their contents', () => {
+    expect(buildGlobCommand({ pattern: '**/*.ts', noIgnore: true })).toEqual(expect.arrayContaining([
       '--no-ignore',
-      '--hidden',
       '--glob=!**/.git', '--glob=!**/.git/**',
       '--glob=!**/.svn', '--glob=!**/.svn/**',
       '--glob=!**/.hg', '--glob=!**/.hg/**',
       '--glob=!**/.bzr', '--glob=!**/.bzr/**',
       '--glob=!**/.jj', '--glob=!**/.jj/**',
       '--glob=!**/.sl', '--glob=!**/.sl/**',
-    ])
+    ]))
   })
 
   it('glob: the search root rides behind -- as a plain element', () => {
-    expect(buildGlobCommand({ pattern: '*.md', path: 'docs dir' })).toEqual(['--files', '--glob=*.md', '--sort=modified', '--no-ignore', '--hidden',
-      '--glob=!**/.git', '--glob=!**/.git/**',
-      '--glob=!**/.svn', '--glob=!**/.svn/**',
-      '--glob=!**/.hg', '--glob=!**/.hg/**',
-      '--glob=!**/.bzr', '--glob=!**/.bzr/**',
-      '--glob=!**/.jj', '--glob=!**/.jj/**',
-      '--glob=!**/.sl', '--glob=!**/.sl/**',
-      '--', 'docs dir'])
+    const path = '-docs dir'
+    const argv = buildGlobCommand({ pattern: '*.md', path })
+    expect(argv.slice(-2)).toEqual(['--', path])
+    expect(argv).not.toContain('--no-ignore')
   })
 
   it('grep: fixed rg --json argv with the pattern in --regexp= form', () => {
@@ -415,7 +407,9 @@ describe('command construction (plain argv)', () => {
     // The argv vector is handed to rg verbatim: hostile text cannot break out
     // of its argument because there is no shell between the vector and rg.
     expect(buildGrepCommand({ pattern: raw })).toEqual(['--json', `--regexp=${raw}`])
-    expect(buildGlobCommand({ pattern: raw })[1]).toBe(`--glob=${raw}`)
+    const argv = buildGlobCommand({ pattern: raw })
+    expect(argv.some(arg => arg.endsWith(raw))).toBe(true)
+    expect(argv).not.toContain(raw)
   })
 })
 
@@ -926,14 +920,8 @@ describe('glob results', () => {
     subprocess.handler = () => runResult('sub/a.ts\n')
     const result = await call(ctx, 'glob', { pattern: '*.ts', path: 'sub' })
     expect(result.isError).toBe(false)
-    expect(subprocess.spawns[0]?.argv).toEqual([rgPath, '--no-config', '--files', '--glob=*.ts', '--sort=modified', '--no-ignore', '--hidden',
-      '--glob=!**/.git', '--glob=!**/.git/**',
-      '--glob=!**/.svn', '--glob=!**/.svn/**',
-      '--glob=!**/.hg', '--glob=!**/.hg/**',
-      '--glob=!**/.bzr', '--glob=!**/.bzr/**',
-      '--glob=!**/.jj', '--glob=!**/.jj/**',
-      '--glob=!**/.sl', '--glob=!**/.sl/**',
-      '--', 'sub'])
+    expect(subprocess.spawns[0]?.argv.slice(-2)).toEqual(['--', 'sub'])
+    expect(result.value).toEqual({ root: 'sub', paths: ['sub/a.ts'] })
   })
 
   it('caps at globMaxResults and saves the FULL sorted list through spillStore', async () => {

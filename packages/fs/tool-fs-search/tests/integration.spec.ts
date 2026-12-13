@@ -16,7 +16,7 @@ import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -75,7 +75,7 @@ describe('search tools over the real subprocess service + the packaged rg', () =
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(LocalSubprocessRuntime)
-    await ctx.plugin(ToolFsSearch, { sampleOverCapGlobResults: true })
+    await ctx.plugin(ToolFsSearch, { sampleOverCapGlobResults: true, rawOutputMaxBytes: 4096 })
   })
 
   afterEach(async () => {
@@ -85,7 +85,20 @@ describe('search tools over the real subprocess service + the packaged rg', () =
   })
 
   describe('glob', () => {
-    it('prunes unrelated directories and preserves workspace-relative results', async () => {
+    it('keeps unrelated dependency trees out of the raw output budget for narrow patterns', async () => {
+      const target = join('packages', 'core', 'src', 'target.ts')
+      await mkdir(join(dir, 'packages', 'core', 'src'), { recursive: true })
+      await writeFile(join(dir, target), '')
+      for (const parent of ['.', 'packages', 'packages/core']) {
+        const deps = join(dir, parent, 'node_modules')
+        await mkdir(deps)
+        for (let i = 0; i < 64; i++) await writeFile(join(deps, `dependency-${i}-${'x'.repeat(64)}.ts`), '')
+      }
+      expect(text(await call('glob', { pattern: 'packages/core/src/*.ts' }, agent()))).toBe(target)
+      expect(text(await call('glob', { path: 'packages', pattern: 'core/src/*.ts' }, agent()))).toBe(target)
+    })
+
+    it('prunes unrelated directories and preserves workspace-relative results with noIgnore', async () => {
       await mkdir(join(dir, 'packages', 'core', 'src', 'nested'), { recursive: true })
       await writeFile(join(dir, 'packages', 'core', 'src', 'old.ts'), '')
       await writeFile(join(dir, 'packages', 'core', 'src', '.hidden.ts'), '')
@@ -96,7 +109,7 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       await utimes(join(dir, 'packages', 'core', 'src', 'old.ts'), new Date(2000, 0, 1), new Date(2000, 0, 1))
       const spawn = vi.spyOn(ctx.subprocess, 'spawn')
       const ensure = vi.spyOn(ctx.workingDirectory, 'ensure')
-      const result = await call('glob', { pattern: 'packages/core/src/*.ts' }, agent())
+      const result = await call('glob', { pattern: 'packages/core/src/*.ts', noIgnore: true }, agent())
       expect(ensure).toHaveBeenCalledTimes(1)
       expect(result.isError).toBe(false)
       if (result.isError) throw new Error('expected glob success')
@@ -104,18 +117,14 @@ describe('search tools over the real subprocess service + the packaged rg', () =
         join('packages', 'core', 'src', 'old.ts'),
         join('packages', 'core', 'src', '.hidden.ts'),
       ] })
-      expect(spawn.mock.calls[0]?.[0].argv.slice(3, 6)).toEqual([
-        '--glob=!**', '--glob={packages,core,src}/', '--glob=packages/core/src/*.ts',
-      ])
       expect(spawn.mock.calls[0]?.[0].argv).not.toContain('--')
     })
 
     it.each(['*.ts', '**/*.ts', 'src/**/*.ts', '!src/*.ts', './src/*.ts', 'src/../src/*.ts', '.git/*.ts'])(
-      'keeps the original traversal for %s', async (pattern) => {
-        const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+      'keeps matching consistent across ignore modes on an unignored tree for %s', async (pattern) => {
         const result = await call('glob', { pattern }, agent())
         expect(result.isError).toBe(false)
-        expect(spawn.mock.calls[0]?.[0].argv).not.toContain('--glob=!**')
+        expect((await call('glob', { pattern, noIgnore: true }, agent())).value).toEqual(result.value)
       },
     )
 
@@ -125,27 +134,25 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       expect(text(result)).toBe('No files found')
     })
 
-    it.each([[1, 8170, 8192], [1, 8171, 0], [1500, 1, 23], [16, 240, 262]])('keeps %i directories of length %i searchable through Native execution', async (depth, length, pruningBytes) => {
+    it.each([[1, 8170], [1, 8171], [1500, 1], [16, 240]])('keeps %i directories of length %i searchable through Native execution', async (depth, length) => {
       const pattern = `${Array.from({ length: depth }, () => 'a'.repeat(length)).join('/')}/*.ts`
       const spawn = vi.spyOn(ctx.subprocess, 'spawn')
       const result = await executeModelToolFixture(ctx, {
         signal: testToolSignal,
         callId: brandString<ToolCallId>(`deep-glob-${++callCounter}`),
         name: 'glob',
-        arguments: { pattern },
+        arguments: { pattern, noIgnore: true },
         agent: agent() as never,
       })
       expect(result.isError).toBe(false)
       expect(text(result)).toBe('No files found')
       const argv = spawn.mock.calls[0]?.[0].argv ?? []
-      const pruning = argv.slice(3, argv.indexOf(`--glob=${pattern}`))
-      expect(pruning.reduce((bytes, arg) => bytes + Buffer.byteLength(arg) + 1, 0)).toBe(pruningBytes)
+      const pruning = argv.filter(arg => arg.startsWith('--glob=!/'))
+      expect(pruning.reduce((bytes, arg) => bytes + Buffer.byteLength(arg) + 1, 0)).toBeLessThanOrEqual(8 * 1024)
     })
 
     it('preserves case-sensitive matching while pruning directories', async () => {
-      const spawn = vi.spyOn(ctx.subprocess, 'spawn')
       expect(text(await call('glob', { pattern: 'SRC/*.ts' }, agent()))).toBe('No files found')
-      expect(spawn.mock.calls[0]?.[0].argv).toContain('--glob={SRC}/')
     })
 
     it('prunes without adding a search root or following a directory link', async () => {
@@ -153,7 +160,7 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       await writeFile(join(dir, 'src', 'nested', 'file.ts'), '')
       await symlink(join(dir, 'src'), join(dir, 'linked'), 'junction')
       const spawn = vi.spyOn(ctx.subprocess, 'spawn')
-      expect(text(await call('glob', { pattern: 'linked/nested/*.ts' }, agent()))).toBe('No files found')
+      expect(text(await call('glob', { pattern: 'linked/nested/*.ts', noIgnore: true }, agent()))).toBe('No files found')
       expect(spawn.mock.calls[0]?.[0].argv).not.toContain('--')
     })
 
@@ -166,6 +173,123 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       expect(paths).toContain(join('spaced dir', "wei'rd name.ts"))
       expect(paths).not.toContain(join('.git', 'config.ts'))
       expect(paths).not.toContain('notes.md')
+    })
+
+    it.each([false, true])('anchors ./ at the selected root with noIgnore=%s', async (noIgnore) => {
+      expect(text(await call('glob', { pattern: './*.ts', noIgnore }, agent()))).toBe('.hidden.ts')
+      await mkdir(join(dir, 'src', 'nested'))
+      await writeFile(join(dir, 'src', 'nested', 'alpha.ts'), 'nested')
+      const result = await call('glob', { path: 'src', pattern: './*.ts', noIgnore }, agent())
+      expect(result.value).toEqual({ root: 'src', paths: [join('src', 'alpha.ts'), join('src', 'beta.ts')] })
+      expect(text(await call('glob', { path: 'src', pattern: 'alpha.ts', noIgnore }, agent())).split('\n')).toEqual([
+        join('src', 'alpha.ts'), join('src', 'nested', 'alpha.ts'),
+      ])
+    })
+
+    it.each(['!src', '!**/src', '!src/sub', '!src/'])('excludes descendants of directories matched by %s', async (pattern) => {
+      const tree = join(dir, 'tree')
+      const nested = join('src', 'sub', 'deep', 'nested.ts')
+      const sibling = join('src', 'sibling.ts')
+      await mkdir(join(tree, 'src', 'sub', 'deep'), { recursive: true })
+      for (const file of [nested, sibling, 'keep.ts']) await writeFile(join(tree, file), '')
+      const expected = pattern === '!src/sub' ? ['keep.ts', sibling] : ['keep.ts']
+      const session = { session: { header: { ...agent().session.header, cwd: tree } } }
+      for (const options of [{}, { noIgnore: true }]) {
+        const local = await call('glob', { pattern, ...options }, session)
+        expect(text(local).split('\n').sort()).toEqual(expected)
+        for (const path of ['tree', tree]) {
+          const scoped = await call('glob', { pattern, path, ...options }, agent())
+          expect(text(scoped).split('\n').sort()).toEqual(expected.map(file => join('tree', file)))
+        }
+      }
+    })
+
+    it.each([
+      ['{,src/}*.ts', '.hidden.ts'],
+      ['src/[[:digit:]]*.ts', join('src', '123.ts')],
+      ['src/???.ts', join('src', '123.ts')],
+    ])('uses the same matcher with and without ignore rules for %s', async (pattern, match) => {
+      await writeFile(join(dir, 'src', '123.ts'), '')
+      await writeFile(join(dir, 'src', '猫.ts'), '')
+      await writeFile(join(dir, 'src', '中文名.ts'), '')
+      const result = await call('glob', { pattern }, agent())
+      expect(text(result).split('\n')).toContain(match)
+      expect((await call('glob', { pattern, noIgnore: true }, agent())).value).toEqual(result.value)
+    })
+
+    it('matches at the root even when the directory ends with repeated separators', async () => {
+      const result = await call('glob', { path: 'src//', pattern: './*.ts' }, agent())
+      expect(text(result).split('\n').map(file => join(file))).toEqual([join('src', 'alpha.ts'), join('src', 'beta.ts')])
+    })
+
+    it('enters an ignored directory when selected explicitly as the search root', async () => {
+      await writeFile(join(dir, '.gitignore'), '/src/\n')
+      const result = await call('glob', { path: 'src', pattern: '*.ts' }, agent())
+      expect(text(result).split('\n')).toEqual([join('src', 'alpha.ts'), join('src', 'beta.ts')])
+    })
+
+    it('matches literal parentheses in directory and file names', async () => {
+      await mkdir(join(dir, 'src', '(app)'))
+      await writeFile(join(dir, 'src', '(app)', 'page(1).ts'), '')
+      await writeFile(join(dir, 'src', '(app)', 'page1.ts'), '')
+      const result = await call('glob', { path: 'src', pattern: '(app)/page(1).ts' }, agent())
+      expect(text(result)).toBe(join('src', '(app)', 'page(1).ts'))
+    })
+
+    it('matches slash patterns under path and returns files readable from the workspace', async () => {
+      await mkdir(join(dir, 'spaced dir', 'src', 'deep'), { recursive: true })
+      await writeFile(join(dir, 'spaced dir', 'src', 'deep', 'a1.tsx'), 'scoped')
+      await writeFile(join(dir, 'spaced dir', 'src', 'deep', 'x1.tsx'), 'other')
+      await writeFile(join(dir, 'spaced dir', 'a1.tsx'), 'wrong prefix')
+      await writeFile(join(dir, 'src', 'a1.tsx'), 'outside')
+      for (const path of ['spaced dir', join(dir, 'spaced dir')]) {
+        const result = await call('glob', { path, pattern: 'src/**/[ab]?.{ts,tsx}' }, agent())
+        const file = text(result)
+        expect(file).toBe(join('spaced dir', 'src', 'deep', 'a1.tsx'))
+        expect(result.value).toMatchObject({ paths: [file] })
+        expect(await readFile(join(dir, file), 'utf8')).toBe('scoped')
+      }
+    })
+
+    it('treats .gitignore as repository-specific but still honors .ignore outside Git', async () => {
+      await rename(join(dir, '.git'), join(dir, 'not-a-repo'))
+      await writeFile(join(dir, '.gitignore'), 'alpha.ts\n')
+      await writeFile(join(dir, '.ignore'), 'beta.ts\n')
+      expect(text(await call('glob', { pattern: 'src/*.ts' }, agent()))).toBe(join('src', 'alpha.ts'))
+    })
+
+    it.each([{ pattern: 'src/*.ts' }, { path: 'src', pattern: '*.ts' }])('respects Git exceptions and nested ignore files for %j', async (args) => {
+      await writeFile(join(dir, '.gitignore'), '/src/*.ts\n!/src/alpha.ts\n!/src/skip.ts\n!/src/omit.ts\n')
+      await writeFile(join(dir, 'src', '.ignore'), 'skip.ts\n')
+      await writeFile(join(dir, 'src', '.rgignore'), 'omit.ts\n')
+      await writeFile(join(dir, 'src', 'skip.ts'), '')
+      await writeFile(join(dir, 'src', 'omit.ts'), '')
+      expect(text(await call('glob', args, agent()))).toBe(join('src', 'alpha.ts'))
+      expect(text(await call('glob', { ...args, noIgnore: true }, agent())).split('\n').sort())
+        .toEqual(['alpha.ts', 'beta.ts', 'omit.ts', 'skip.ts'].map(name => join('src', name)))
+    })
+
+    it('does not override ignore rules when the pattern names the exact file', async () => {
+      await writeFile(join(dir, '.gitignore'), '/src/beta.ts\n')
+      expect(text(await call('glob', { pattern: 'src/beta.ts' }, agent()))).toBe('No files found')
+    })
+
+    it('does not traverse a Git-ignored directory for a literal prefix unless requested', async () => {
+      await writeFile(join(dir, '.gitignore'), '/src/\n')
+      const args = { pattern: 'src/*.ts' }
+      expect(text(await call('glob', args, agent()))).toBe('No files found')
+      expect(text(await call('glob', { ...args, noIgnore: true }, agent())).split('\n'))
+        .toEqual([join('src', 'alpha.ts'), join('src', 'beta.ts')])
+    })
+
+    it('keeps hidden files but excludes nested VCS metadata even with noIgnore', async () => {
+      await mkdir(join(dir, 'src', '.hidden', '.hg'), { recursive: true })
+      await writeFile(join(dir, 'src', '.hidden', '.hg', 'internal.txt'), '')
+      await writeFile(join(dir, 'src', '.hidden', '.visible.txt'), '')
+      for (const noIgnore of [false, true]) {
+        expect(text(await call('glob', { pattern: '**/*.txt', path: 'src', noIgnore }, agent())))
+          .toBe(join('src', '.hidden', '.visible.txt'))
+      }
     })
 
     it('scopes to a directory search root (path arg)', async () => {
@@ -199,9 +323,9 @@ describe('search tools over the real subprocess service + the packaged rg', () =
     })
 
     it('excludes VCS internals even when the search root IS the VCS directory', async () => {
-      // The prune glob alone never matches root-prefixed paths when rg is
-      // rooted at .git; the paired contents glob keeps the exclusion airtight.
-      expect(text(await call('glob', { pattern: '*', path: '.git' }, agent()))).toBe('No files found')
+      for (const noIgnore of [false, true]) {
+        expect(text(await call('glob', { pattern: '*', path: '.git', noIgnore }, agent()))).toBe('No files found')
+      }
     })
 
     it('classifies an invalid glob as SEARCH_INVALID_PATTERN', async () => {

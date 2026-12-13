@@ -1519,7 +1519,7 @@ The read-before-write/edit policy is added by `@deepseek-ai/dsh-fs-observation-p
 
 ### `glob`
 
-Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. Returns up to 100 paths in modification-time order; a larger result is sampled across top-level entries and reports where the complete list was saved.
+Find files, not directories, including hidden files. Respects ignore files by default and always excludes VCS metadata. Returns up to 100 paths in modification-time order; a larger result is sampled across top-level entries and reports where the complete list was saved.
 
 ```json
 {
@@ -1527,11 +1527,15 @@ Find files, not directories, whose paths match a glob pattern, including hidden 
   "properties": {
     "pattern": {
       "type": "string",
-      "description": "Glob pattern to match file paths against (e.g. \"**/*.ts\", \"src/**/*.test.js\"). A pattern with no \"/\" matches the basename at any depth, so \"*\" and \"*.ts\" both search the whole tree; include a separator to anchor the depth."
+      "description": "Glob relative to path. \"*.ts\" matches at any depth, \"./*.ts\" only directly under path, and \"src/**/*.ts\" anywhere under src."
     },
     "path": {
       "type": "string",
-      "description": "Directory to search in. Defaults to the session workspace; a relative path resolves against it."
+      "description": "Search root (default: workspace). With path \"app\", use \"src/*.ts\", not \"app/src/*.ts\". Results inside the workspace are workspace-relative."
+    },
+    "noIgnore": {
+      "type": "boolean",
+      "description": "Set true to include files ignored by .gitignore, .ignore or .rgignore (default: false)."
     }
   },
   "required": [

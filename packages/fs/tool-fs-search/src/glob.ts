@@ -11,6 +11,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { sep } from 'node:path'
+import picomatch from 'picomatch'
 import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, SearchResultView, ToolResult } from '@deepseek-ai/dsh-tools'
 import type { SpillRef } from '@deepseek-ai/dsh-spill'
@@ -59,6 +60,7 @@ export interface GlobToolCaps {
 export interface GlobInput {
   pattern: string
   path?: string
+  noIgnore?: boolean
 }
 
 /** The canonical `glob` value a direct call produced, read back for over-cap staging. */
@@ -77,50 +79,72 @@ interface GlobValue {
  * @param args - the schema-validated `glob` arguments.
  * @returns the accepted input, unchanged.
  */
-export function parseGlobArgs(args: { pattern: string; path?: string }): GlobInput {
+export function parseGlobArgs(args: GlobInput): GlobInput {
   if (args.pattern.trim().length === 0) throw new ToolArgsError(['pattern must be a non-empty string'])
   if (args.path !== undefined && args.path.trim().length === 0) throw new ToolArgsError(['path must be a non-empty string when given'])
-  return { pattern: args.pattern, ...args.path !== undefined ? { path: args.path } : {} }
+  return args
+}
+
+/** Negative globs respect ignores and can prune directories when their anchor matches rg's. */
+function useGlobOverride(input: GlobInput): boolean {
+  if (!input.pattern.startsWith('!')) return false
+  const name = input.pattern.slice(1).replace(/\/$/, '')
+  return !name.includes('/') || input.path === undefined && !name.startsWith('./')
+}
+
+const PRUNING_ARG_BYTES = 8 * 1024
+
+/** Prune siblings with a different initial without overriding ignore files. Only literal ASCII paths enter argv. */
+function pruneSiblings(root: string | undefined, body: string): string[] {
+  const safe = (part: string) => /^[\w .-]+$/.test(part) && part !== '.' && part !== '..'
+  if (root !== undefined && root !== '.' && !root.split('/').every(safe)) return []
+  let prefix = root === undefined || root === '.' ? '/' : `/${root}/`
+  let budget = PRUNING_ARG_BYTES
+  const pruning: string[] = []
+  for (const part of body.split('/').slice(0, -1)) {
+    if (!safe(part)) break
+    const arg = `--glob=!${prefix}[!${part[0]}]*/`
+    budget -= arg.length + 1
+    if (budget < 0) break
+    pruning.push(arg)
+    prefix += `${part}/`
+  }
+  return pruning
 }
 
 /**
- * Build the fixed `rg --files` argv for one `glob` call. Every
- * model-controlled value ({@link GlobInput.pattern}, {@link GlobInput.path})
- * is a plain argv element — no shell layer exists, so no quoting applies; the
- * search root rides behind `--` so a leading-dash path can never be parsed as
- * a flag. `--sort=modified` orders by modification time, `--no-ignore
- * --hidden` searches ignored and hidden files, and
- * {@link GLOB_VCS_EXCLUDES} keeps VCS metadata out. Simple directory prefixes
- * prune unrelated subtrees through directory-name globs without changing the
- * search root, path separators, or symlink handling. The last matching glob
- * wins. A fixed 8 KiB budget bounds added argv bytes; larger additions retain
- * the original traversal, since even linear growth can exceed command-line limits.
- *
+ * File types, unlike positive --glob overrides, respect ignore files. Include
+ * the full pattern for rg's syntax checks and its basename for candidate files.
+ * A brace group spanning directories cannot be split at the last slash.
+ */
+function candidateArgs({ pattern, path }: GlobInput): string[] {
+  const negative = pattern.startsWith('!')
+  const body = (negative ? pattern.slice(1) : pattern).replace(/^\.?\//, '')
+  const slash = body.lastIndexOf('/')
+  const basename = body.slice(slash + 1)
+  const args = negative ? [] : pruneSiblings(path, body)
+  const narrow = !negative && !body.slice(0, slash + 1).includes('{') && basename !== ''
+  if (narrow && pattern.includes('/') && !body.includes('**')) args.push(`--max-depth=${body.split('/').length}`)
+  // A colon separates fields in an rg type definition, even inside a glob.
+  if (!body.includes(':') && body !== '') {
+    if (slash >= 0) args.push(`--type-add=dsh:${body}`)
+    args.push(`--type-add=dsh:${narrow ? basename : '*'}`, '--type=dsh')
+  }
+  return args
+}
+
+/**
+ * Build the fixed rg argv. The root follows -- so even a leading dash is literal.
  * @param input - the validated arguments.
  * @returns the complete ripgrep argument vector (excluding the binary itself).
  */
 export function buildGlobCommand(input: GlobInput): string[] {
-  const directories = input.pattern.split('/').slice(0, -1)
-  const pruning: string[] = []
-  if (input.path === undefined && directories.length > 0
-    && directories.every(part => /^[\w .-]+$/.test(part) && part !== '.' && part !== '..' && !GLOB_VCS_EXCLUDES.includes(part))) {
-    // Trailing slashes admit directories only, never files with the same names.
-    const directoryGlob = `--glob={${[...new Set(directories)].join(',')}}/`
-    if (directoryGlob.length + '--glob=!**'.length + 2 <= 8 * 1024) {
-      pruning.push('--glob=!**', directoryGlob)
-    }
-  }
   const parts = [
     '--files',
-    ...pruning,
-    `--glob=${input.pattern}`,
+    ...useGlobOverride(input) ? [`--glob=${input.pattern}`] : candidateArgs(input),
     '--sort=modified',
-    '--no-ignore',
+    ...input.noIgnore ? ['--no-ignore'] : [],
     '--hidden',
-    // Two negated globs per VCS name: the bare form prunes the directory
-    // during traversal; the /** form still excludes the contents when the
-    // search root is AT or INSIDE the directory (where the bare form,
-    // matched against root-prefixed paths, never fires).
     ...GLOB_VCS_EXCLUDES.flatMap(name => [
       `--glob=!**/${name}`,
       `--glob=!**/${name}/**`,
@@ -128,6 +152,28 @@ export function buildGlobCommand(input: GlobInput): string[] {
   ]
   if (input.path !== undefined) parts.push('--', input.path)
   return parts
+}
+
+/** Match directory components from the requested root, not the workspace prefix printed by rg. */
+function pathFilter(input: GlobInput): (path: string) => boolean {
+  const pattern = input.pattern
+  if (useGlobOverride(input) || !pattern.includes('/') && !pattern.startsWith('!') && !pattern.includes(':')) return () => true
+  const negative = pattern.startsWith('!')
+  const directoryOnly = negative && pattern.endsWith('/')
+  const body = (negative ? pattern.slice(1, directoryOnly ? -1 : undefined) : pattern).replace(/^\.?\//, '')
+  const matches = picomatch(body.replace(/(?<!\\)[()|]/g, '\\$&'), {
+    dot: true, noext: true, nonegate: true, literalBrackets: false, posix: true, regex: false,
+    basename: !pattern.includes('/'),
+  })
+  return (path) => {
+    const relative = path.split(sep).join('/')
+    if (!negative) return matches(relative)
+    // An excluded directory also excludes its descendants, just as in rg's walk.
+    for (let end = relative.indexOf('/'); end !== -1; end = relative.indexOf('/', end + 1)) {
+      if (matches(relative.slice(0, end))) return false
+    }
+    return directoryOnly || !matches(relative)
+  }
 }
 
 /**
@@ -152,7 +198,7 @@ function relativeToSearchRoot(path: string, root: string): string {
   if (trimmedRoot.length === 0) return stripLeadingSeparators(path)
   if (path === trimmedRoot) return ''
   if (path.startsWith(`${trimmedRoot}${sep}`)) {
-    return path.slice(trimmedRoot.length + 1)
+    return stripLeadingSeparators(path.slice(trimmedRoot.length + 1))
   }
   return path
 }
@@ -327,17 +373,17 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
       text: 'Use the glob tool — not shell find — to discover files by path pattern.',
       retirement: 'The glob tool is no longer available. Its guidance no longer applies.',
     },
-    description: 'Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. '
+    description: 'Find files, not directories, including hidden files. Respects ignore files by default and always excludes VCS metadata. '
       + `Returns up to ${caps.maxResults} paths in modification-time order; a larger result ${overCapDescription} `
       + 'and reports where the complete list was saved.',
     parameters: {
       pattern: {
         type: 'string',
         required: true,
-        description: 'Glob pattern to match file paths against (e.g. "**/*.ts", "src/**/*.test.js"). '
-          + 'A pattern with no "/" matches the basename at any depth, so "*" and "*.ts" both search the whole tree; include a separator to anchor the depth.',
+        description: 'Glob relative to path. "*.ts" matches at any depth, "./*.ts" only directly under path, and "src/**/*.ts" anywhere under src.',
       },
-      path: { type: 'string', description: 'Directory to search in. Defaults to the session workspace; a relative path resolves against it.' },
+      path: { type: 'string', description: 'Search root (default: workspace). With path "app", use "src/*.ts", not "app/src/*.ts". Results inside the workspace are workspace-relative.' },
+      noIgnore: { type: 'boolean', description: 'Set true to include files ignored by .gitignore, .ignore or .rgignore (default: false).' },
     },
     timeoutMs: caps.timeoutMs,
     host: 'bound',
@@ -375,11 +421,13 @@ export function applyGlobTool(ctx: Context, caps: GlobToolCaps): void {
         : await searchExecHost(exec, exec.host, 'glob', argv, caps.rawOutputMaxBytes)
       const root = input.path === undefined ? '.' : toWorkdirRelative(input.path, run.workdir)
 
+      const matches = pathFilter(input)
       const all: string[] = []
       for (const line of run.stdout.split('\n')) {
         if (line.length === 0) continue
         const displayPath = toWorkdirRelative(line, run.workdir)
-        all.push(displayPath)
+        if (displayPath.split(sep).some(part => GLOB_VCS_EXCLUDES.includes(part))) continue
+        if (matches(relativeToSearchRoot(displayPath, root))) all.push(displayPath)
       }
       const outcome = classifySearchRun('glob', run, all.length)
       if (outcome.error !== undefined) throw outcome.error
