@@ -6,6 +6,41 @@ function value(source: string): unknown {
   return new Script(preprocessRawStrings(source)).runInNewContext()
 }
 
+describe('named raw literals', () => {
+  it.each(['\n', '\r\n'])('keeps all but the two structural line breaks with %j', (eol) => {
+    const fence = String.fromCharCode(96).repeat(12)
+    const body = eol + fence + ' "${literal}"\\path\r\n@<<OTHER\n@``\n' + fence + eol
+    for (const text of [body, '', 'last\\', fence]) {
+      const source = '@<<_End2' + eol + text + eol + '_End2'
+      expect(value(source)).toBe(text)
+      expect(preprocessRawStrings(source).split('\n')).toHaveLength(source.split('\n').length)
+    }
+    const empty = '@<<A' + eol + 'A'
+    expect(value(empty)).toBe('')
+    expect(preprocessRawStrings(empty).split('\n')).toHaveLength(2)
+  })
+
+  it('requires a complete matching line and resumes the expression after it', () => {
+    const body = ' END\nEND \nEND;\nEND)\nENDmore\nend\nEND\rtext\nEND\u2028still body'
+    expect(value('(() => { return [@<<END\n' + body + '\nEND\n, @<<B\nx\nB\n.toUpperCase(), @``y``] })()')).toEqual([body, 'X', 'y'])
+    expect(value('(() => { return\n@<<END\nx\nEND\n})()')).toBeUndefined()
+  })
+
+  it('recognizes code inside template expressions without touching non-code markers', () => {
+    const source = '/* @<< */ const r = /@<<X/; const s = "@<<Y"; // @<<\n`@<<Z ${@<<T\nok\nT\n}`'
+    expect(value(source)).toBe('@<<Z ok')
+  })
+
+  it.each(['', '1A', 'a-b', 'A ', ' A', 'Ä', 'A\rb'])('locates an invalid opening name %j', (name) => {
+    expect(() => preprocessRawStrings('// header\n  @<<' + name + '\nA')).toThrow('SyntaxError at 2:3: Expected @<<NAME')
+  })
+
+  it('retains named tokens and original locations on the supplemental parser fallback', () => {
+    expect(() => prepareProgram('const x = @<<A\n@``broken\nA\n; const bad = ;', 'script')).toThrow('SyntaxError at 4:15:')
+    expect(() => preprocessRawStrings('const bad = ;\n@<<END\nEND;')).toThrow('SyntaxError at 2:1: Unterminated raw string literal; put END alone')
+  })
+})
+
 describe('raw string literals', () => {
   it('preserves quotes, backslashes, interpolation text, backticks, indentation and trailing newlines', () => {
     const text = '"single\' C:\\tmp ${notEvaluated} `short`\n  indented\n'
@@ -82,7 +117,7 @@ describe('raw string literals', () => {
   })
 
   it('reports the opening line when no exact closing run exists', () => {
-    expect(() => preprocessRawStrings('// header\nconst x = @```text``')).toThrow('SyntaxError at 2:11: Unterminated raw string literal; close it with exactly 3 backticks.')
+    expect(() => preprocessRawStrings('// header\nconst x = @```text``')).toThrow('SyntaxError at 2:11: Unterminated raw string literal.')
   })
 })
 
@@ -119,9 +154,9 @@ describe.each(['function-body', 'repl'] as const)('%s parse diagnostics', (forma
     expect(() => prepareProgram('throw new Error("MUST_NOT_RUN"); const n = 010;', format)).toThrow('Legacy octal')
   })
 
-  it('reports the unterminated opener and exact closing width', () => {
+  it('reports the unterminated legacy opener', () => {
     expect(() => prepareProgram('// header\r\n  @```unfinished', format)).toThrow(
-      'SyntaxError at 2:3: Unterminated raw string literal; close it with exactly 3 backticks.\n  2 |   @```unfinished\n    |   ^',
+      'SyntaxError at 2:3: Unterminated raw string literal.\n  2 |   @```unfinished\n    |   ^',
     )
   })
 

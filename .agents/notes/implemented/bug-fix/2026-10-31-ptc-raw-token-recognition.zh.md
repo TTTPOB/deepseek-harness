@@ -10,13 +10,13 @@ Status: implemented
 
 ## 决策
 
-Acorn 及 `@sveltejs/acorn-typescript` 解析模型编写的原始源码。最外层原始插件在 `getTokenFromCode` 中拦截 @ 紧跟至少两个反引号的序列，读取到下一个最长且长度准确匹配的连续段，记录区间并发出字符串 token。其他 @ 委托给 TypeScript 插件，以保留装饰器支持。普通字符串、注释、正则及模板正文不属于原始 token；模板插值表达式可以包含原始 token。多行原始 token 之后更新 tokenizer 行状态，使后续诊断使用原始坐标。
+Acorn 及 `@sveltejs/acorn-typescript` 解析模型编写的原始源码。最外层原始插件在 `getTokenFromCode` 中拦截 具名或兼容的反引号开头标记，读到相应结束位置，记录区间并发出字符串 token。其他 @ 委托给 TypeScript 插件，以保留装饰器支持。普通字符串、注释、正则及模板正文不属于原始 token；模板插值表达式可以包含原始 token。多行原始 token 之后更新 tokenizer 行状态，使后续诊断使用原始坐标。
 
 两种格式均使用最新 ECMAScript、非严格脚本解析、位置记录，并显式允许顶层 await、return 及 import。补充解析器接受两种格式的并集；是否允许顶层 return 或 import，仍由所选 Node 类型擦除路径决定。非严格模式避免将旧式八进制变成仅 Acorn 严格模式的错误；现有类型擦除拒绝仍只返回消息。仅记录到的原始区间采用原来的保行转换变成模板；其他源码字节保持完全相同。
 
-未闭合的原始 token 在开头位置失败。Acorn 的其他失败会回退到原来的外层优先预处理，再擦除类型。Acorn 只作补充，不成为新的接纳依据：解析器兼容缺口不能阻止现有类型擦除器接受的代码。该回退有意为 Acorn 拒绝的程序保留旧识别风险。
+格式错误或未闭合的原始 token 在开头位置失败。Acorn 的其他失败会回退到原来的外层优先预处理，再擦除类型。Acorn 只作补充，不成为新的接纳依据：解析器兼容缺口不能阻止现有类型擦除器接受的代码。该回退有意为 Acorn 拒绝的程序保留旧识别风险。
 
-类型擦除失败且 Acorn 有位置时，返回 `SyntaxError at L:C: <strip message>`、原始源码行与插入符。两种格式的坐标均从 1 开始，不附加 Acorn 自身的消息。未闭合原始 token 使用相同源码帧，消息为 `Unterminated raw string literal; close it with exactly N backticks.`。Acorn 接受后类型擦除失败时，只返回类型擦除消息。不添加近似标签、生成的文件名、重复解析文本或编写建议。调用方仍返回 `kind: 'exception'`。诊断绝不执行模型代码。
+类型擦除失败且 Acorn 有位置时，返回 `SyntaxError at L:C: <strip message>`、原始源码行与插入符。两种格式的坐标均从 1 开始，不附加 Acorn 自身的消息。未闭合的原始 token 使用相同源码帧。具名语法还会指出所需的结束标签及位置。Acorn 接受后类型擦除失败时，只返回类型擦除消息。不添加近似标签、生成的文件名或重复解析文本。调用方仍返回 `kind: 'exception'`。诊断绝不执行模型代码。
 
 ## 考虑过的替代方案
 
