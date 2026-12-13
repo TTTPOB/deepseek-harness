@@ -214,6 +214,23 @@ function Section({ dismissOverlay, ...props }: Omit<HeaderCatalogProps, 'lineage
 }
 
 describe('SubagentHeaderLineage', () => {
+  it('keeps a closed breadcrumb on its catalog parent without enumerating a projection patch', () => {
+    const input = props(catalog(), {}, { [CHILD]: { ...summary(CHILD, 1), origin: 'subagent', parentId: GRANDCHILD } })
+    const initial = input.useSessions(value => value)
+    let state: SessionListState = { ...initial, structureVersion: 0 }
+    const useSessions = <T,>(select: (value: SessionListState) => T): T => select(state)
+    const header = () => <SubagentHeaderLineage {...input} lineageSessionId={CHILD} useSessions={useSessions} />
+    const view = render(header())
+    const ownKeys = vi.fn(Reflect.ownKeys)
+    state = { ...state, projectionsBySession: new Proxy({ ...initial.projectionsBySession }, { ownKeys }) }
+    view.rerender(header())
+    expect(screen.getByRole('button', { name: '切换子智能体：worker' })).toBeTruthy()
+    expect(ownKeys).not.toHaveBeenCalled()
+    state = { ...state, structureVersion: 1, projectionsBySession: {} }
+    view.rerender(header())
+    expect(screen.getByRole('button', { name: '切换子智能体：Parent title' })).toBeTruthy()
+  })
+
 
   it('omits section headings from a catalog of members', () => {
     render(<HeaderCatalog {...props(catalog())} />)

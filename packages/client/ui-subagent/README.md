@@ -69,7 +69,7 @@ The Session panel owns showing, scrolling, and dismissing the section. The switc
 
 A pinning click or ArrowDown on a switcher title, branch expansion, and failed-read retries call `prepareCatalog` to read the current catalog and its direct children; a rejected preparation is logged to the console. Ancestor-title clicks navigate to that Session. The Session object layer deduplicates reads and refreshes previously requested projections after reconnect.
 
-Breadcrumb addresses derive from the Provider-bound Session address, loaded parent catalogs, or already-listed subagent lineage, including never-selected ancestors.
+Breadcrumbs use the bound Session address when it identifies the requested child, then a loaded catalog, then the listed parent. Row actions require a local catalog entry. Both reuse navigation lookups while the Session list structure version stays unchanged. Opening the switcher builds the tree from current projections, including duration and token usage.
 
 ### Duration, completion, and tokens
 

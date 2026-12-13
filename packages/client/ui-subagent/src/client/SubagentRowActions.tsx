@@ -1,11 +1,12 @@
 /** Row-end control of a subagent row in the Session panel: open the subagent in the right Sidebar. */
+import { useMemo } from 'react'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { IconChevronRightOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
-import { describeCatalogEntry } from './SubagentCatalog.tsx'
+import { describeCatalogEntry, navigationSelector } from './SubagentCatalog.tsx'
 import type { NS } from './locales.ts'
 
 /** Business face of the subagent row's controls. */
@@ -63,7 +64,8 @@ function sameTarget(left: RowTarget | undefined, right: RowTarget | undefined): 
  * @returns the control, or null for a row without a local Session.
  */
 export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
-  const target = useSessions(state => rowTarget(state, itemId, t), sameTarget)
+  const selectTarget = useMemo(() => navigationSelector(state => rowTarget(state, itemId, t)), [useSessions, itemId, t])
+  const target = useSessions(selectTarget, sameTarget)
   if (target === undefined) return null
   return (
     <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>

@@ -59,6 +59,25 @@ function mount(itemId: string) {
 }
 
 describe('SubagentRowActions', () => {
+  it('reuses the row address across projection patches and follows catalog removal', () => {
+    let state: SessionListState = { ...TREE, structureVersion: 0 }
+    const openChildAside = vi.fn()
+    const props = {
+      itemId: 'nested', openChildAside, dismissOverlay: vi.fn(), t,
+      useSessions: <T,>(select: (value: SessionListState) => T): T => select(state),
+    } satisfies Pick<SubagentRowActionsProps, 'itemId' | 'openChildAside' | 'dismissOverlay' | 't' | 'useSessions'>
+    const view = render(<SubagentRowActions {...props as SubagentRowActionsProps} />)
+    const ownKeys = vi.fn(Reflect.ownKeys)
+    state = { ...state, projectionsBySession: new Proxy({ ...TREE.projectionsBySession }, { ownKeys }) }
+    view.rerender(<SubagentRowActions {...props as SubagentRowActionsProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open nested in sidebar' }))
+    expect(openChildAside).toHaveBeenCalledWith(expect.objectContaining({ parentSessionId: sid('worker') }))
+    expect(ownKeys).not.toHaveBeenCalled()
+    state = { ...listOf({}), structureVersion: 1 }
+    view.rerender(<SubagentRowActions {...props as SubagentRowActionsProps} />)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('opens a subagent in the right Sidebar at the Session whose catalog lists it, then closes the overlay', () => {
     const { openChildAside, dismissOverlay } = mount('nested')
     fireEvent.click(screen.getByRole('button', { name: 'Open nested in sidebar' }))

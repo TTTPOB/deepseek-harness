@@ -6,7 +6,8 @@ import type { GlobalStandardProps, InjectFace, PropsLocale, PropsRuntime, Transl
 import { NS } from './locales.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import {
-  CatalogTree, deriveCatalogs, entryName, levelPreparer, treeItems, type SubagentCatalogInjected, type SubagentCatalogSnapshot,
+  CatalogTree, deriveCatalogs, entryName, levelPreparer, navigationSelector, treeItems,
+  type SubagentCatalogInjected, type SubagentCatalogSnapshot,
 } from './SubagentCatalog.tsx'
 import css from './SubagentCatalog.module.css'
 
@@ -69,21 +70,22 @@ function Switcher({
   rootSessionId, currentSessionId, displayTitle, openTitle,
   useSessions, useSessionStatus, openChild, openChildAside, prepareCatalog, t, Portal,
 }: SwitcherProps) {
-  const projections = useSessions(state => state.projectionsBySession)
-  const summaries = useSessions(state => state.byId)
-  const statuses = useSessionStatus(value => value)
-  const catalogs = useMemo(() => deriveCatalogs(projections, summaries, statuses), [projections, summaries, statuses])
-  const catalog: SubagentCatalogSnapshot = catalogs[rootSessionId] ?? { entries: [], state: 'idle', error: null }
-  const prepareLevel = levelPreparer(prepareCatalog)
   const [open, setOpen] = useState<'closed' | 'hover' | 'pinned' | 'keyboard'>('closed')
+  const shown = open !== 'closed'
+  const entries = useSessions(state => state.projectionsBySession[rootSessionId]?.values.subagentCatalog)
+  const list = useSessions(state => shown ? state : undefined)
+  const statuses = useSessionStatus(value => shown ? value : undefined)
+  const catalogs = useMemo(() => list && statuses
+    ? deriveCatalogs(list.projectionsBySession, list.byId, statuses) : undefined, [list, statuses])
+  const catalog: SubagentCatalogSnapshot = catalogs?.[rootSessionId] ?? { entries: [], state: 'idle', error: null }
+  const prepareLevel = levelPreparer(prepareCatalog)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const anchorName = `--dsh-subagents-${useId().replace(/[^\w-]/g, '')}`
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const currentEntry = catalog.entries.find(entry => entry.id === currentSessionId)
+  const currentEntry = entries?.find(entry => entry.id === currentSessionId)
   const title = currentEntry !== undefined ? currentEntry.label || entryName(currentEntry) : displayTitle
-  const shown = open !== 'closed'
 
   const cancelHover = useCallback((): void => {
     clearTimeout(hoverTimer.current)
@@ -177,7 +179,7 @@ function Switcher({
         <span className={css.switcherTitle}>{title}</span>
         <SubagentSwitcherIcon />
       </button>
-      {shown && <Portal onKeyDown={dismiss}>
+      {catalogs && list && <Portal onKeyDown={dismiss}>
         <MenuSurface
           ref={menuRef}
           className={css.menu}
@@ -196,7 +198,7 @@ function Switcher({
               currentSessionId={currentSessionId}
               catalog={catalog}
               catalogs={catalogs}
-              summaries={summaries}
+              summaries={list.byId}
               openChild={openChild}
               openChildAside={openChildAside}
               prepareLevel={prepareLevel}
@@ -223,14 +225,15 @@ export function SubagentHeaderLineage({
 }: SubagentHeaderLineageProps) {
   const Portal = useDocumentPortal()
   const address = useSession(session => session.subagent?.address)
-  const parentId = useSessions((state) => {
+  const selectParent = useMemo(() => navigationSelector((state) => {
     if (address?.childSessionId === lineageSessionId) return address.parentSessionId
     for (const [parentId, snapshot] of Object.entries(state.projectionsBySession)) {
       if (snapshot.values.subagentCatalog?.some(entry => entry.id === lineageSessionId)) return parentId as SessionId
     }
     const summary = state.byId[lineageSessionId]
     return summary?.origin === 'subagent' ? summary.parentId : undefined
-  })
+  }), [useSessions, address, lineageSessionId])
+  const parentId = useSessions(selectParent)
   if (parentId === undefined) return null
   return (
     <Switcher

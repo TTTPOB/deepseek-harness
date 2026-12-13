@@ -1,4 +1,4 @@
-/** Subagent catalog tree for the breadcrumb switcher and flat activity projection for the Session panel. */
+/** Subagent catalog tree and navigation selectors for the breadcrumb switcher and flat activity projection for the Session panel. */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type {
   SessionListState, SessionProjectionMap, SessionProjectionSnapshot, SessionSummary,
@@ -14,6 +14,22 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NS } from './locales.ts'
 import type {} from '@deepseek-ai/dsh-token-meter/client'
 import css from './SubagentCatalog.module.css'
+
+/**
+ * Cache one navigation lookup per mounted consumer, including misses.
+ * @param select - Reads only catalog entries and non-projection summary fields.
+ * @returns A selector that rescans unversioned lists on every publication.
+ */
+export function navigationSelector<T>(select: (state: SessionListState) => T): (state: SessionListState) => T {
+  let version: number | undefined
+  let result: T
+  return (state) => {
+    if (version !== undefined && version === state.structureVersion) return result
+    result = select(state)
+    version = state.structureVersion
+    return result
+  }
+}
 
 /** One Session's direct subagents with their live activity. */
 export type SubagentCatalogSnapshot = Omit<SessionProjectionSnapshot, 'values' | 'state'> & {
