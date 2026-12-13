@@ -10,7 +10,7 @@ Status: implemented
 
 ## 决策
 
-[Release](../../../../.github/workflows/daily-driver-release.yml) 仅使用同仓库 `daily-driver` 分支推送标签所指提交时成功的 [Verify](../../../../.github/workflows/daily-driver-verify.yml) 运行。GitHub 的成功筛选条件可能漏掉首次失败后重跑成功的运行，因此 Release 在本地检查返回的状态和结论。类型检查和所有能力组都必须通过。Release 按 GitHub 摘要核验所选归档，逐个对照检出源码检查 tarball，再发布指定子集。Verify 的 Vitest 在 CI 最多使用四个 worker，本地最多两个；包仍按顺序构建。
+[Release](../../../../.github/workflows/daily-driver-release.yml) 仅使用同仓库 `daily-driver` 分支推送标签所指提交时成功的 [Verify](../../../../.github/workflows/daily-driver-verify.yml) 运行。GitHub 的成功筛选条件可能漏掉首次失败后重跑成功的运行，因此 Release 在本地检查返回的状态和结论。类型检查和所有能力组都必须通过。Release 按 GitHub 摘要核验所选归档，逐个对照检出源码检查 tarball，再发布指定子集。本地验证和 CI 的 `core` 组最多使用两个 Vitest worker，其他 CI 组最多使用四个。运行 49082296853 中，`core` 组使用四个 worker 时多项测试触及五秒超时限制。降低并发数可保留原有超时限制和测试覆盖范围。包仍按顺序构建。
 
 ## 考虑过的替代方案
 

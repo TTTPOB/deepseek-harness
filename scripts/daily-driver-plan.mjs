@@ -25,10 +25,15 @@ export const selections = {
     smoke: 'smoke-team-model-selection.mjs',
   },
   access: {
-    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token', 'packages/api/session-controller', 'packages/client/remote-connection'],
-    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/api/session-controller/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests', 'packages/client/remote-connection/tests'],
+    packages: ['packages/client/connection', 'packages/host/frontend-static', 'packages/host/webserver', 'packages/client/ui-plugin-manager', 'packages/client/ui-sidebar-terminal', 'packages/host/authentication-token', 'packages/api/session-controller', 'packages/client/remote-connection', 'packages/client/ui-session-status', 'packages/client/ui-workspace', 'packages/client/ui-subagent'],
+    tests: ['packages/client/connection/tests', 'packages/host/frontend-static/tests', 'packages/api/gateway/tests', 'packages/api/session-controller/tests', 'packages/host/webserver/tests', 'packages/host/authentication-token/tests', 'packages/client/ui-plugin-manager/tests', 'packages/client/ui-sidebar-terminal/tests', 'packages/client/remote-connection/tests', 'packages/client/ui-session-status/tests', 'packages/client/ui-workspace/tests', 'packages/client/ui-subagent/tests'],
     smoke: 'smoke-access-navigation.mjs',
   },
+}
+/** Keep core's timing-sensitive tests at workstation concurrency on hosted runners. */
+export function vitestArgs(selection, ci) {
+  const workers = ci === 'true' && selection !== 'core' ? 4 : 2
+  return ['exec', 'vitest', 'run', `--maxWorkers=${workers}`, ...selections[selection].tests]
 }
 export function plan(selection, directories = []) {
   const checks = selections[selection]

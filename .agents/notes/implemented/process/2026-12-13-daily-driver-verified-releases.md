@@ -10,7 +10,7 @@ Rebuilding during release repeats dependency installation, tests, packaging and 
 
 ## Decision
 
-[Release](../../../../.github/workflows/daily-driver-release.yml) uses only a successful [Verify](../../../../.github/workflows/daily-driver-verify.yml) push on `daily-driver` in the same repository at the tagged commit. GitHub’s success filter can omit a run whose first attempt failed, so Release checks the returned status and conclusion locally. Typecheck and every capability must pass. Release checks the selected archive against GitHub’s digest and every tarball against the checkout before publishing the requested subset. Verify allows four Vitest workers in CI and two locally; package builds stay sequential.
+[Release](../../../../.github/workflows/daily-driver-release.yml) uses only a successful [Verify](../../../../.github/workflows/daily-driver-verify.yml) push on `daily-driver` in the same repository at the tagged commit. GitHub’s success filter can omit a run whose first attempt failed, so Release checks the returned status and conclusion locally. Typecheck and every capability must pass. Release checks the selected archive against GitHub’s digest and every tarball against the checkout before publishing the requested subset. Verify limits Vitest to two workers locally and for `core` in CI. Other CI groups use four. Several `core` tests hit their five-second timeout with four workers in run 49082296853. Limiting concurrency preserves the timeout and test coverage. Package builds stay sequential.
 
 ## Alternatives considered
 

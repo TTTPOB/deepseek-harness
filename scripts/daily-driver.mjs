@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { plan, root } from './daily-driver-plan.mjs'
+import { plan, root, vitestArgs } from './daily-driver-plan.mjs'
 import { verifiedArtifacts } from './daily-driver-verify.mjs'
 import { artifactClosure } from './daily-driver-artifacts.mjs'
 
@@ -23,7 +23,7 @@ function prepare() { source('install') }
 function verify() {
   node(['--test', 'scripts/daily-driver-source.test.mjs', 'scripts/daily-driver.test.mjs'])
   pnpm(['run', 'build:native-system'])
-  pnpm(['exec', 'vitest', 'run', process.env.CI === 'true' ? '--maxWorkers=4' : '--maxWorkers=2', ...checks.tests])
+  pnpm(vitestArgs(selection, process.env.CI))
 }
 function build() { source('build') }
 function smoke() {

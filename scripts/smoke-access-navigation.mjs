@@ -15,7 +15,7 @@ const names = expected.map(pkg => pkg.name)
 const uiNames = names.filter(name => name.startsWith('@deepseek-ai/dsh-client-ui-'))
 const tarballs = process.argv.slice(2).map(path => resolve(path))
 assert.equal(tarballs.length, names.length,
-  'Usage: node scripts/smoke-access-navigation.mjs <connection.tgz> <frontend-static.tgz> <webserver.tgz> <ui-plugin-manager.tgz> <ui-sidebar-terminal.tgz> <authentication-token.tgz> <session-controller.tgz> <remote-connection.tgz>')
+  `Usage: node scripts/smoke-access-navigation.mjs ${expected.map(pkg => `<${basename(pkg.directory)}.tgz>`).join(' ')}`)
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const runtime = await mkdtemp(join(tmpdir(), 'dsh-access-artifact-'))
 const home = join(runtime, 'home')

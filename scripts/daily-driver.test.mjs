@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { load as parseYaml } from 'js-yaml'
-import { manifest, packageManager, plan, root, selections } from './daily-driver-plan.mjs'
+import { manifest, packageManager, plan, root, selections, vitestArgs } from './daily-driver-plan.mjs'
 import { requireJobs, selectRun } from './daily-driver-verify.mjs'
 import { artifactClosure, stageArtifactOverrides } from './daily-driver-artifacts.mjs'
 
@@ -29,6 +29,31 @@ test('artifact names follow individual manifests and a subset does not shrink th
   assert.equal(team.selected.length, 1)
   assert.equal(team.packages.length, selections['team-model-selection'].packages.length)
   assert.throws(() => plan('team-model-selection', ['packages/client/connection']))
+})
+
+test('hosted concurrency increases outside core without changing test scope', () => {
+  const workers = args => Number(args.find(arg => arg.startsWith('--maxWorkers=')).split('=')[1])
+  const local = vitestArgs('core', undefined)
+  assert.deepEqual(vitestArgs('core', 'true'), local)
+  for (const selection of Object.keys(selections)) {
+    const hosted = vitestArgs(selection, 'true')
+    const workstation = vitestArgs(selection, 'false')
+    assert.equal(workers(workstation), workers(local))
+    if (selection !== 'core') assert(workers(hosted) > workers(workstation))
+    for (const path of plan(selection).tests) assert(hosted.includes(path) && workstation.includes(path), path)
+  }
+})
+
+test('a subagent UI release verifies its session navigation providers with the Web app', () => {
+  const directory = 'packages/client/ui-subagent'
+  const checks = plan('access', [directory])
+  assert.deepEqual(checks.selected.map(pkg => pkg.directory), [directory])
+  const web = manifest('packages/bundle/web-app')
+  for (const name of ['ui-session-status', 'ui-workspace', 'ui-subagent']) {
+    const pkg = checks.packages.find(candidate => candidate.directory === 'packages/client/' + name)
+    assert(pkg && pkg.name in web.dependencies, name)
+    assert(vitestArgs('access', 'true').includes(`${pkg.directory}/tests`), name)
+  }
 })
 
 test('capability groups track owners and toolchain', async () => {
