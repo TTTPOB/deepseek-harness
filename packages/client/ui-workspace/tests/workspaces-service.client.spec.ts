@@ -508,6 +508,24 @@ describe('UiWorkspaceService', () => {
     expect(sessions.retainInfo(sid('a')).getSnapshot().referenceCount).toBe(0)
   })
 
+  it('skips selection and recent-view checks for projection patches but releases removed Sessions', async () => {
+    const a = summary('a')
+    const b = bench({ sessions: { ...sessionState([a, summary('b')]), structureVersion: 0 } })
+    b.uiWorkspace.openSession(a.id)
+    b.uiWorkspace.openSession(sid('b'))
+    const recent = b.sessions.retained.find((item, index) => item.reference.sessionId === a.id
+      && b.sessions.retain.mock.calls[index]?.[1].source === 'recentViews')!
+    const readWorkspace = vi.spyOn(b.workspaces.list, 'getSnapshot')
+    b.sessions.list.update(state => ({
+      ...state, byId: { ...state.byId, [a.id]: { ...a, projectionValues: { agentPreset: 'standard' } } },
+    }))
+    expect(readWorkspace).not.toHaveBeenCalled()
+    expect(recent.release).not.toHaveBeenCalled()
+    b.sessions.list.set({ ...sessionState([summary('b')]), structureVersion: 1 })
+    expect(recent.release).toHaveBeenCalledOnce()
+    await b.ctx.fiber.dispose()
+  })
+
   it('reconciles recent views from Session and Workspace list changes until disposal', async () => {
     const b = bench({ sessions: sessionState([summary('a'), summary('b'), summary('c')]) })
     const live = (id: string): boolean => b.sessions.retained.some((item, index) => item.reference.sessionId === sid(id)

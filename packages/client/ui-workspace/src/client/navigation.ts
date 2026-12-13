@@ -24,6 +24,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { DraftInitializationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { RowToast } from './contract/slots.ts'
 import { pinOrderAccounts, pinOrderSource } from './pin-order.ts'
+import { subscribeSessionStructure } from './session-structure.ts'
 import { RecentSessionViews } from './recent-views.ts'
 import type { WorkspaceViewStoreActions } from './stores.ts'
 
@@ -496,7 +497,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }
 
     const disposeWorkspaces = this.workspaces.list.subscribe(reconcile)
-    const disposeSessions = this.sessions.list.subscribe(reconcile)
+    const disposeSessions = subscribeSessionStructure(this.sessions.list, reconcile)
     reconcile()
     return () => {
       this.lifetime.abort()

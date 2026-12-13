@@ -175,6 +175,32 @@ function rerender(b: ReturnType<typeof mount>, overrides: Partial<WorkspaceBrows
 }
 
 describe('WorkspaceBrowser', () => {
+  it.each(['workspace', 'flat', 'search'] as const)('skips projection-only list scans in %s and refreshes titles', (mode) => {
+    const preferences = createWorkspaceViewStore().create()
+    preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
+    preferences.actions.setGroupExpanded('alpha', true)
+    const item = summary('needle', 10, { displayTitle: 'Needle before' })
+    const list = createSnapshotStore(sessionState([item], { structureVersion: 0 }))
+    mount({
+      useSessions: bindSnapshotSelector(list),
+      useWorkspaces: hook(workspaceState([workspace('alpha', [item.id])])),
+    })
+    if (mode === 'search') {
+      fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'needle' } })
+    }
+    expect(screen.getByText('Needle before')).toBeTruthy()
+    const patched: SessionSummary = { ...item, projectionValues: { agentPreset: 'standard' } }
+    const readRows = vi.fn(() => ({ [item.id]: patched }))
+    act(() => list.set(Object.freeze({ ...list.getSnapshot(), get byId() { return readRows() } })))
+    expect(readRows).not.toHaveBeenCalled()
+    act(() => list.set(sessionState([{ ...patched, title: 'Needle after', displayTitle: 'Needle after' }], { structureVersion: 1 })))
+    expect(screen.getByText('Needle after')).toBeTruthy()
+    for (const displayTitle of ['Needle legacy', 'Needle renamed']) {
+      act(() => list.set(sessionState([{ ...item, title: displayTitle, displayTitle }])))
+      expect(screen.getByText(displayTitle)).toBeTruthy()
+    }
+  })
+
   it.each(['workspace', 'flat', 'ungrouped'] as const)('passes the standard menu factory through the %s list', (mode) => {
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')

@@ -110,6 +110,8 @@ Workspace 和 Session 的启动基线均就绪后，空安装环境调用 `works
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
+当 Session 列表发布的 `structureVersion` 保持不变时，工作区分组、平铺列表、搜索、选择校正和最近浏览会话的保留逻辑都会跳过纯投影更新。子代理目录影响行内计数，属于列表结构。导航直接从 Session 列表读取最新的智能体预设。
+
 <details>
 <summary>实现细节——点击展开</summary>
 

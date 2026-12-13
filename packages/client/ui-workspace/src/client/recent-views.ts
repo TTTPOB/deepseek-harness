@@ -5,6 +5,7 @@ import type {
 import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { subscribeSessionStructure } from './session-structure.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /**
@@ -59,13 +60,13 @@ export class RecentSessionViews {
   }
 
   /**
-   * Sync whenever the Session list, Workspace list, Session UI status, or recent-view limit changes.
+   * Sync whenever the Session list structure, Workspace list, Session UI status, or recent-view limit changes.
    * @returns disposer that stops syncing and releases every held Session.
    */
   start(): () => void {
     const sync = (): void => { this.sync() }
     const stops = [
-      this.sessions.list.subscribe(sync),
+      subscribeSessionStructure(this.sessions.list, sync),
       this.workspaces.list.subscribe(sync),
       this.status.subscribe(sync),
       this.limit.subscribe(sync),

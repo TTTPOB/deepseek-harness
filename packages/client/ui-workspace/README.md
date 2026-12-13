@@ -110,6 +110,8 @@ The package injects the Client `remoteAccess` service and provides the root stan
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
+Workspace groups, the flat list, search, selection reconciliation, and recent-view retention skip projection-only updates when the Session list publishes an unchanged `structureVersion`. The subagent catalog affects row counts and belongs to that structure. Navigation reads the latest agent preset directly from the Session list.
+
 <details>
 <summary>Implementation internals — click to expand</summary>
 
