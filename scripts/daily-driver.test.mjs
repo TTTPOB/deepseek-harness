@@ -37,6 +37,13 @@ test('capability groups track owners and toolchain', async () => {
   assert(plan('core').tests.includes('packages/subagent/subagent/tests'))
   const runtime = plan('core', ['packages/ptc-runtime/ptc-runtime-node'])
   assert(runtime.tests.includes('packages/ptc-runtime/ptc-runtime-node/tests'))
+  const search = plan('core', ['packages/fs/tool-fs-search'])
+  const [plugin] = search.selected
+  assert(search.tests.includes(`${plugin.directory}/tests`))
+  const peers = artifactClosure(search.selected)
+  for (const pkg of search.packages) {
+    if (pkg.name in plugin.peerDependencies) assert(peers.some(peer => peer.name === pkg.name), pkg.name)
+  }
   const closure = artifactClosure(plan('core').packages)
 
   assert(closure.some(pkg => pkg.directory === 'packages/core/session-store'))

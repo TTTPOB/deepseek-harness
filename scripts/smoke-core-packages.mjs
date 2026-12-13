@@ -13,7 +13,7 @@ const expected = plan('core').packages
 const names = expected.map(pkg => pkg.name)
 const artifact = name => names.indexOf('@deepseek-ai/dsh-' + name)
 const tarballs = process.argv.slice(2).map(path => resolve(path))
-assert.equal(tarballs.length, names.length, 'Usage: node scripts/smoke-core-packages.mjs <agent.tgz> <registry.tgz> <subagent.tgz> <llm-pi-ai.tgz> <mcp-client.tgz> <ptc-runtime-node.tgz> <tool-registry-ptc.tgz> <tools.tgz>')
+assert.equal(tarballs.length, names.length, 'Usage: node scripts/smoke-core-packages.mjs <agent.tgz> <registry.tgz> <subagent.tgz> <llm-pi-ai.tgz> <mcp-client.tgz> <ptc-runtime-node.tgz> <tool-registry-ptc.tgz> <tools.tgz> <tool-fs-search.tgz>')
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const root = await mkdtemp(join(tmpdir(), 'dsh-core-artifact-'))
 const run = (args, cwd = root) => execFileSync('pnpm', ['--config.verify-deps-before-run=false', '--store-dir', dirname(store), ...args], { cwd, stdio: 'inherit', timeout: 600_000 })
@@ -157,7 +157,32 @@ try {
     await executor.dispose()
     await fiber.dispose()
   }
-  console.log('Core artifacts resolve through official Host peers; Config, PTC native exception API, awaited setup, preset leases, PTC raw text with parse locations passed. No personal plugins or Host process used.')
+  const workspace = join(root, 'workspace')
+  const source = join(workspace, 'project', 'src')
+  await mkdir(join(source, 'nested'), { recursive: true })
+  await writeFile(join(source, '.ignore'), 'ignored.ts\n')
+  await writeFile(join(source, 'visible.ts'), '')
+  await writeFile(join(source, 'ignored.ts'), '')
+  await writeFile(join(source, 'nested', 'other.ts'), '')
+  ctx.provide('workingDirectory', { ensure: async () => workspace, host: () => undefined })
+  await ctx.plugin(packages[artifact('tool-fs-search')], { sampleOverCapGlobResults: false })
+  await ctx.plugin(ptcRuntime.default, { executionMode: 'per-call' })
+  await ctx.plugin(ptcRegistry, { ptcNativeTools: ['glob'] })
+  const search = await ctx.tools.execute({
+    agent: { session: { header: { id: SessionId('search'), cwd: workspace } } },
+    calls: [{}, { noIgnore: true }].map((options, index) => ({
+      type: 'tool-call', id: ToolCallId('glob-' + index), name: 'glob',
+      arguments: JSON.stringify({ path: 'project', pattern: 'src/*.ts', ...options }),
+    })),
+    signal: new AbortController().signal,
+  })
+  const paths = search.results.map(({ result }) => {
+    assert.equal(result.isError, false, JSON.stringify(result))
+    return result.value.paths.toSorted()
+  })
+  const visible = join('project', 'src', 'visible.ts')
+  assert.deepEqual(paths, [[visible], [join('project', 'src', 'ignored.ts'), visible]])
+  console.log('Core artifacts resolve through official Host peers; Config, PTC native exception API, awaited setup, preset leases, PTC raw text with parse locations and glob root and ignore handling passed. No personal plugins or Host process used.')
 } finally {
   if (ctx) await ctx.fiber.dispose()
   await rm(root, { recursive: true, force: true })
