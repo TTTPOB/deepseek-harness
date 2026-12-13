@@ -1,10 +1,47 @@
 import { Script } from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { Parser } from 'acorn'
+import { describe, expect, it, vi } from 'vitest'
+import * as environment from '../src/environment.ts'
 import { prepareProgram, preprocessRawStrings } from '../src/program.ts'
 
 function value(source: string): unknown {
   return new Script(preprocessRawStrings(source)).runInNewContext()
 }
+
+describe('named raw literals', () => {
+  it.each(['\n', '\r\n'])('keeps all but the two structural line breaks with %j', (eol) => {
+    const fence = String.fromCharCode(96).repeat(12)
+    const body = eol + fence + ' "${literal}"\\path\r\n@<<OTHER\n@``\n' + fence + eol
+    for (const text of [body, '', 'last\\', fence]) {
+      const source = '@<<_End2' + eol + text + eol + '_End2'
+      expect(value(source)).toBe(text)
+      expect(preprocessRawStrings(source).split('\n')).toHaveLength(source.split('\n').length)
+    }
+    const empty = '@<<A' + eol + 'A'
+    expect(value(empty)).toBe('')
+    expect(preprocessRawStrings(empty).split('\n')).toHaveLength(2)
+  })
+
+  it('requires a complete matching line and resumes the expression after it', () => {
+    const body = ' END\nEND \nEND;\nEND)\nENDmore\nend\nEND\rtext\nEND\u2028still body'
+    expect(value('(() => { return [@<<END\n' + body + '\nEND\n, @<<B\nx\nB\n.toUpperCase(), @``y``] })()')).toEqual([body, 'X', 'y'])
+    expect(value('(() => { return\n@<<END\nx\nEND\n})()')).toBeUndefined()
+  })
+
+  it('recognizes code inside template expressions without touching non-code markers', () => {
+    const source = '/* @<< */ const r = /@<<X/; const s = "@<<Y"; // @<<\n`@<<Z ${@<<T\nok\nT\n}`'
+    expect(value(source)).toBe('@<<Z ok')
+  })
+
+  it.each(['', '1A', 'a-b', 'A ', ' A', 'Ä', 'A\rb'])('locates an invalid opening name %j', (name) => {
+    expect(() => preprocessRawStrings('// header\n  @<<' + name + '\nA')).toThrow('SyntaxError at 2:3: Expected @<<NAME')
+  })
+
+  it('retains named tokens and original locations on the supplemental parser fallback', () => {
+    expect(() => prepareProgram('const x = @<<A\n@``broken\nA\n; const bad = ;', 'script')).toThrow('SyntaxError at 4:15:')
+    expect(() => preprocessRawStrings('const bad = ;\n@<<END\nEND;')).toThrow('SyntaxError at 2:1: Unterminated raw string literal; put END alone')
+  })
+})
 
 describe('raw string literals', () => {
   it('preserves quotes, backslashes, interpolation text, backticks, indentation and trailing newlines', () => {
@@ -82,7 +119,7 @@ describe('raw string literals', () => {
   })
 
   it('reports the opening line when no exact closing run exists', () => {
-    expect(() => preprocessRawStrings('// header\nconst x = @```text``')).toThrow('SyntaxError at 2:11: Unterminated raw string literal; close it with exactly 3 backticks.')
+    expect(() => preprocessRawStrings('// header\nconst x = @```text``')).toThrow('SyntaxError at 2:11: Unterminated raw string literal.')
   })
 })
 
@@ -119,9 +156,9 @@ describe.each(['function-body', 'repl'] as const)('%s parse diagnostics', (forma
     expect(() => prepareProgram('throw new Error("MUST_NOT_RUN"); const n = 010;', format)).toThrow('Legacy octal')
   })
 
-  it('reports the unterminated opener and exact closing width', () => {
+  it('reports the unterminated legacy opener', () => {
     expect(() => prepareProgram('// header\r\n  @```unfinished', format)).toThrow(
-      'SyntaxError at 2:3: Unterminated raw string literal; close it with exactly 3 backticks.\n  2 |   @```unfinished\n    |   ^',
+      'SyntaxError at 2:3: Unterminated raw string literal.\n  2 |   @```unfinished\n    |   ^',
     )
   })
 
@@ -164,15 +201,48 @@ describe('lexer-aware TypeScript recognition', () => {
     expect(value('"a @``b`` c"')).toBe('a @``b`` c')
   })
 
-  it('falls back when Acorn rejects syntax that type stripping accepts', () => {
-    // The supplemental parser checks duplicate declarations; Node's stripper does not.
-    const source = 'const x = 1; const x = 2; const t = @``ok``; return t'
-    expect(preprocessRawStrings(source + '; "@``text``"')).toContain('"`text`"')
-    expect(prepareProgram(source, 'function-body')).toContain('const t = `ok`')
+  it('keeps quoted markers intact when Node accepts syntax the parser rejects', () => {
+    const source = 'using x = null; return "@<<NAME";'
+    expect(prepareProgram(source, 'function-body')).toBe(source)
+    const duplicate = 'const x = 1; const x = 2; const t = @``ok``; return "@``text``" + t'
+    expect(prepareProgram(duplicate, 'function-body')).toContain('const t = `ok`; return "@``text``" + t')
   })
 
-  it('uses outer-first conversion after a supplemental parser failure', () => {
-    const source = 'const broken = ; const t = @``ok``'
-    expect(preprocessRawStrings(source)).toBe('const broken = ; const t = `ok`')
+  it('tokenizes past a parse error without rewriting comments, templates or regex', () => {
+    const prefix = 'const marker = "@<<END"; const bad = ; // use @<<END here\n/* @<< */ /@<<A/.test(`@<<NAME`); '
+    const source = prefix + 'const t = @<<END\nhello\nEND'
+    expect(preprocessRawStrings(source)).toBe(prefix + 'const t = ' + preprocessRawStrings('@<<END\nhello\nEND'))
+    expect(() => prepareProgram(source, 'function-body')).toThrow('SyntaxError at 1:38:')
+  })
+
+  it('keeps a non-Error strip failure readable alongside the original location', () => {
+    const strip = vi.spyOn(environment, 'quietRuntimeCall').mockImplementation(() => {
+      throw 'strip failed'
+    })
+    try {
+      expect(() => prepareProgram('const x = 1;\r\nconst bad = ;\nnext()', 'script'))
+        .toThrow('SyntaxError at 2:13: strip failed\n  2 | const bad = ;\n    |             ^')
+    } finally { strip.mockRestore() }
+  })
+
+  it('does not hide tokenizer failures behind a source diagnostic', () => {
+    const failure = new Error('tokenizer unavailable')
+    const tokenizer = vi.spyOn(Parser, 'tokenizer').mockImplementation(() => { throw failure })
+    try {
+      expect(() => prepareProgram('const broken = ;', 'function-body')).toThrow(failure)
+    } finally { tokenizer.mockRestore() }
+  })
+
+  it('recovers named text when the supplemental parser fails without a position', () => {
+    const parse = vi.spyOn(Parser.prototype, 'parse').mockImplementation(() => { throw new Error('parser unavailable') })
+    try {
+      expect(value('@<<END\nhello\nEND')).toBe('hello')
+    } finally { parse.mockRestore() }
+  })
+
+  it('stops at a lexical failure without guessing where the broken string ends', () => {
+    const source = 'const x = @``ok``; const s = "@<<bad'
+    expect(preprocessRawStrings(source)).toBe('const x = `ok`; const s = "@<<bad')
+    expect(() => prepareProgram(source, 'function-body')).toThrow('SyntaxError at 1:30:')
   })
 })

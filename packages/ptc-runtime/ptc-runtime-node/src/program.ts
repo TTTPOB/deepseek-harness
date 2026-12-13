@@ -18,13 +18,32 @@ declare class TokenParser extends Parser {
   finishToken(type: TokenType, value: string): void
 }
 
-class UnterminatedRawString extends SyntaxError {
-  constructor(readonly start: number, readonly width: number) {
-    super(`Unterminated raw string literal; close it with exactly ${width} backticks.`)
+class RawSyntaxError extends SyntaxError {
+  constructor(readonly start: number, message: string) {
+    super(message)
   }
 }
 
-function readRawRange(source: string, start: number): RawRange {
+function readRawRange(source: string, start: number): RawRange | undefined {
+  if (source.startsWith('@<<', start)) {
+    const header = /@<<([A-Za-z_][A-Za-z0-9_]*)\r?\n/y
+    header.lastIndex = start
+    const name = header.exec(source)?.[1]
+    if (!name) throw new RawSyntaxError(start, 'Expected @<<NAME followed immediately by LF or CRLF; NAME must match [A-Za-z_][A-Za-z0-9_]*.')
+    const bodyStart = header.lastIndex
+    for (let line = bodyStart; line < source.length;) {
+      const end = line + name.length
+      if (source.startsWith(name, line) && (end === source.length || source[end] === '\n' || source.startsWith('\r\n', end))) {
+        const bodyEnd = line === bodyStart ? line : line - (source[line - 2] === '\r' ? 2 : 1)
+        return { start, bodyStart, bodyEnd, end }
+      }
+      const lf = source.indexOf('\n', line)
+      if (lf < 0) break
+      line = lf + 1
+    }
+    throw new RawSyntaxError(start, `Unterminated raw string literal; put ${name} alone at column 1 and resume code on the next line.`)
+  }
+  if (!source.startsWith('@``', start)) return undefined
   let index = start + 1
   while (source[index] === '`') index += 1
   const width = index - start - 1
@@ -35,21 +54,21 @@ function readRawRange(source: string, start: number): RawRange {
     while (source[index] === '`') index += 1
     if (index - run === width) return { start, bodyStart, bodyEnd: run, end: index }
   }
-  throw new UnterminatedRawString(start, width)
+  throw new RawSyntaxError(start, 'Unterminated raw string literal.')
 }
 
-function scanRawStrings(source: string, allowReturnOutsideFunction: boolean): RawRange[] {
+function scanRawStrings(source: string, allowReturnOutsideFunction: boolean) {
   // TS speculative parsing can revisit a token; offsets identify each literal once.
   const ranges = new Map<number, RawRange>()
   const RawParser = Parser.extend(tsPlugin(), (Base) => {
     // The raw plugin must be outermost: the TS plugin treats other at-signs as decorators.
     return class extends (Base as typeof TokenParser) {
       override getTokenFromCode(code: number): void {
-        if (code !== 64 || this.input[this.pos + 1] !== '`' || this.input[this.pos + 2] !== '`') {
+        const range = code === 64 ? readRawRange(this.input, this.pos) : undefined
+        if (!range) {
           super.getTokenFromCode(code)
           return
         }
-        const range = readRawRange(this.input, this.pos)
         ranges.set(range.start, range)
         const location = getLineInfo(this.input, range.end)
         this.pos = range.end
@@ -59,24 +78,29 @@ function scanRawStrings(source: string, allowReturnOutsideFunction: boolean): Ra
       }
     }
   })
-  RawParser.parse(source, {
+  const options = {
     ecmaVersion: 'latest', sourceType: 'script', locations: true,
     // All execution modes allow await. Sloppy script mode preserves legacy octal handling
     // by stripTypeScriptTypes; imports are left to the selected execution mode's stripper.
     allowReturnOutsideFunction, allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
-  })
-  return [...ranges.values()].sort((a, b) => a.start - b.start)
-}
-
-function outerFirstRanges(source: string): RawRange[] {
-  const ranges: RawRange[] = []
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] !== '@' || source[index + 1] !== '`' || source[index + 2] !== '`') continue
-    const range = readRawRange(source, index)
-    ranges.push(range)
-    index = range.end - 1
+  } as const
+  let errorOffset: number | undefined
+  try {
+    RawParser.parse(source, options)
+  } catch (error: unknown) {
+    if (error instanceof RawSyntaxError) throw error
+    if (error instanceof SyntaxError && 'pos' in error && typeof error.pos === 'number') errorOffset = error.pos
+    // Node can accept syntax Acorn rejects. Scan tokens without enforcing grammar.
+    ranges.clear()
+    try {
+      const tokenizer = RawParser.tokenizer(source, options)
+      while (tokenizer.getToken().type !== tokTypes.eof) { /* ranges are recorded by the plugin */ }
+    } catch (lexicalError: unknown) {
+      // Leave the unread suffix to Node rather than rewriting text inside broken tokens.
+      if (lexicalError instanceof RawSyntaxError || !(lexicalError instanceof SyntaxError)) throw lexicalError
+    }
   }
-  return ranges
+  return { ranges: [...ranges.values()].sort((a, b) => a.start - b.start), errorOffset }
 }
 
 function replaceRawRanges(source: string, ranges: RawRange[]): string {
@@ -85,14 +109,18 @@ function replaceRawRanges(source: string, ranges: RawRange[]): string {
   for (const { start, bodyStart, bodyEnd, end } of ranges) {
     let body = source.slice(bodyStart, bodyEnd)
     let continuation = ''
-    if (body.startsWith('\r\n') || body.startsWith('\n')) {
+    let closing = ''
+    if (source.startsWith('@<<', start)) {
+      continuation = '\\\n'
+      if (source[bodyEnd] === '\r' || source[bodyEnd] === '\n') closing = '\\\n'
+    } else if (body.startsWith('\r\n') || body.startsWith('\n')) {
       const size = body[0] === '\r' ? 2 : 1
       continuation = '\\' + body.slice(0, size)
       body = body.slice(size)
     }
     // Template cooking normalizes CR, so encode it explicitly to preserve CRLF text.
     const escaped = body.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${').replace(/\r/g, '\\r')
-    parts.push(source.slice(copied, start), '`', continuation, escaped, '`')
+    parts.push(source.slice(copied, start), '`', continuation, escaped, closing, '`')
     copied = end
   }
   parts.push(source.slice(copied))
@@ -102,36 +130,29 @@ function replaceRawRanges(source: string, ranges: RawRange[]): string {
 function diagnostic(source: string, offset: number, message: string): string {
   const { line, column } = getLineInfo(source, offset)
   const label = String(line)
-  const text = source.split(/\r\n|[\n\r\u2028\u2029]/)[line - 1] ?? ''
+  const [text] = source.slice(offset - column).split(/\r\n|[\n\r\u2028\u2029]/, 1)
   const padding = ' '.repeat(label.length)
   return `SyntaxError at ${line}:${column + 1}: ${message}\n  ${label} | ${text}\n  ${padding} | ${' '.repeat(column)}^`
 }
 
 function prepareRawStrings(source: string, allowReturnOutsideFunction = true): { program: string; errorOffset?: number | undefined } {
   try {
-    return { program: replaceRawRanges(source, scanRawStrings(source, allowReturnOutsideFunction)) }
+    const { ranges, errorOffset } = scanRawStrings(source, allowReturnOutsideFunction)
+    return { program: replaceRawRanges(source, ranges), errorOffset }
   } catch (error: unknown) {
-    if (error instanceof UnterminatedRawString) throw new SyntaxError(diagnostic(source, error.start, error.message), { cause: error })
-    // Acorn is supplemental: a false rejection must not block a program Node accepts.
-    const errorOffset = error instanceof SyntaxError && 'pos' in error && typeof error.pos === 'number' ? error.pos : undefined
-    try {
-      return { program: replaceRawRanges(source, outerFirstRanges(source)), errorOffset }
-    } catch (rawError: unknown) {
-      if (rawError instanceof UnterminatedRawString) {
-        throw new SyntaxError(diagnostic(source, rawError.start, rawError.message), { cause: rawError })
-      }
-      throw rawError
-    }
+    if (error instanceof RawSyntaxError) throw new SyntaxError(diagnostic(source, error.start, error.message), { cause: error })
+    throw error
   }
 }
 
 /**
  * Convert raw literals in code tokens to templates, leaving other source bytes unchanged.
  * Acorn/TypeScript recognition preserves strings, comments, regex and template text; a parse
- * failure falls back to outer-first recognition. Initial LF/CRLF omission preserves LF counts and ASI.
+ * failure falls back to tokenization up to the first lexical error.
+ * Structural newline omission preserves LF counts and ASI.
  * @param source - Model-written TypeScript before type stripping.
  * @returns Source with recognized raw literals replaced by uninterpolated templates.
- * @throws SyntaxError with the opening position when a raw literal is unterminated.
+ * @throws SyntaxError with the opening position when a raw literal is malformed.
  */
 export function preprocessRawStrings(source: string): string {
   return prepareRawStrings(source).program

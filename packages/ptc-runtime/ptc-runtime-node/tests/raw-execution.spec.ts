@@ -2,6 +2,22 @@ import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import { mountRuntime } from './setup.ts'
 
+it.each([
+  { executionMode: 'per-call' },
+  { executionMode: 'persistent-in-memory', replScoped: true },
+  { executionMode: 'persistent-in-memory', replScoped: false },
+  { executionMode: 'vm-script' },
+] as const)('passes named text through type stripping and reports a misplaced closer: %j', async (config) => {
+  const { runtime } = await mountRuntime(new Context(), config)
+  const text = '"quotes" \\ ${literal}\r\n' + String.fromCharCode(96).repeat(9)
+  const prefix = config.executionMode === 'per-call' ? 'return ' : ''
+  const program = 'const s: string = @<<TEXT\r\n' + text + '\r\nTEXT\r\n; ' + prefix + 's'
+  expect(await runtime.run(runtime.resolve({ program, bindings: [] }))).toMatchObject({ value: text, output: [] })
+  const result = await runtime.run(runtime.resolve({ program: 'inspect(@<<TEXT\nbody\nTEXT)', bindings: [] }))
+  expect(result.error?.kind).toBe('exception')
+  expect(result.error?.message).toMatch(/^SyntaxError at 1:9: Unterminated raw string literal; put TEXT alone/)
+})
+
 describe.each(['per-call', 'persistent-in-memory'] as const)('%s raw text execution', (executionMode) => {
   it('evaluates raw text through the real process bootstrap', async () => {
     const { runtime } = await mountRuntime(new Context(), { executionMode })
@@ -48,6 +64,6 @@ describe.each(['per-call', 'persistent-in-memory'] as const)('%s raw text execut
   it('returns an unterminated raw literal as a structured exception', async () => {
     const { runtime } = await mountRuntime(new Context(), { executionMode })
     const result = await runtime.run(runtime.resolve({ program: '// heading\n@```not closed', bindings: [] }))
-    expect(result.error).toEqual({ kind: 'exception', message: 'SyntaxError at 2:1: Unterminated raw string literal; close it with exactly 3 backticks.\n  2 | @```not closed\n    | ^' })
+    expect(result.error).toEqual({ kind: 'exception', message: 'SyntaxError at 2:1: Unterminated raw string literal.\n  2 | @```not closed\n    | ^' })
   })
 })
