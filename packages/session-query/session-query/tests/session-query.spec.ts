@@ -297,6 +297,47 @@ describe('bounded session and event pages', () => {
     }
   })
 
+  it('refreshes persisted modification times after the metadata TTL without changing existing page snapshots', async () => {
+    const older = header('mtime-older', 1)
+    const newer = header('mtime-newer', 2)
+    const olderSnapshot = { header: older, revision: brandString<SessionPersistenceRevision>('older'), modifiedAt: 100 }
+    const newerSnapshot = { header: newer, revision: brandString<SessionPersistenceRevision>('newer'), modifiedAt: 50 }
+    const updated = { ...olderSnapshot, revision: brandString<SessionPersistenceRevision>('updated'), modifiedAt: 150 }
+    const ttl = 5000
+    TestPersistence.reset()
+    const ctx = await liveContext({ metadataCacheTtlMs: ttl })
+    await ctx.plugin(TestPersistence)
+    const list = vi.spyOn(ctx.sessionPersistence, 'list').mockResolvedValue([olderSnapshot, newerSnapshot])
+    const stat = vi.spyOn(ctx.sessionPersistence, 'stat').mockResolvedValue(updated)
+    const start = 1000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+    try {
+      const first = await ctx.sessionQuery.pageSessions({ limit: 1 })
+      expect(first.items[0]).toMatchObject({ header: newer, modifiedAt: newerSnapshot.modifiedAt })
+      list.mockResolvedValue([updated, newerSnapshot])
+      expect((await ctx.sessionQuery.listSessions())[1]?.modifiedAt).toBe(olderSnapshot.modifiedAt)
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(stat).not.toHaveBeenCalled()
+
+      const exact = await ctx.sessionQuery.filterSessions([{ kind: 'id', values: [older.id] }])
+      expect(exact[0]?.modifiedAt).toBe(updated.modifiedAt)
+      expect(stat).toHaveBeenCalledTimes(1)
+      expect(list).toHaveBeenCalledTimes(1)
+
+      clock.mockReturnValue(start + ttl)
+      expect((await ctx.sessionQuery.listSessions())[1]?.modifiedAt).toBe(updated.modifiedAt)
+      expect(list).toHaveBeenCalledTimes(2)
+      const second = await ctx.sessionQuery.pageSessions({ limit: 1, cursor: first.nextCursor! })
+      expect(second.items[0]).toMatchObject({ header: older, modifiedAt: olderSnapshot.modifiedAt })
+      expect(list).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+      stat.mockRestore()
+      list.mockRestore()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('invalidates the metadata catalog and page cursor when persistence is replaced', async () => {
     TestPersistence.reset([1, 2].map(n => ({ meta: header('old-' + n, n), events: [] })))
     const ctx = await liveContext({ metadataCacheTtlMs: 5000 })
@@ -1238,7 +1279,7 @@ describe('session-query exact reads', () => {
     expect(older.header.createdAt).toBe(1)
   })
 
-  it('preserves listed format status with live precedence without opening stored logs', async () => {
+  it('preserves persisted format status and modification time with live precedence without opening stored logs', async () => {
     const historical = header('format-historical', 1)
     const current = header('format-current', 2)
     const unknown = header('format-unknown', 3)
@@ -1248,30 +1289,44 @@ describe('session-query exact reads', () => {
     await createLiveSession(ctx, { id: shared.id, meta: { createdAt: shared.createdAt } })
     const liveOnly = await createLiveSession(ctx, { id: brandString<SessionId>('format-live'), meta: { createdAt: 5 } })
     await ctx.plugin(TestPersistence)
-    const list = vi.spyOn(ctx.sessionPersistence, 'list').mockResolvedValue([
-      { header: historical, revision: brandString<SessionPersistenceRevision>('historical'), formatStatus: 'migration-required' },
+    const historicalSnapshot = {
+      header: historical, revision: brandString<SessionPersistenceRevision>('historical'),
+      formatStatus: 'migration-required', modifiedAt: 0,
+    } as const
+    const sharedSnapshot = {
+      header: shared, revision: brandString<SessionPersistenceRevision>('shared'),
+      formatStatus: 'migration-required', modifiedAt: 175,
+    } as const
+    const snapshots = [
+      historicalSnapshot,
       { header: current, revision: brandString<SessionPersistenceRevision>('current'), formatStatus: 'current' },
       { header: unknown, revision: brandString<SessionPersistenceRevision>('unknown') },
-      { header: shared, revision: brandString<SessionPersistenceRevision>('shared'), formatStatus: 'migration-required' },
-    ])
+      sharedSnapshot,
+    ] satisfies SessionPersistenceSnapshot[]
+    const list = vi.spyOn(ctx.sessionPersistence, 'list').mockResolvedValue(snapshots)
     const stat = vi.spyOn(ctx.sessionPersistence, 'stat')
     const open = vi.spyOn(ctx.sessionPersistence, 'open')
     try {
       const records = await ctx.sessionQuery.listSessions()
       const byId = new Map(records.map(record => [record.header.id, record]))
-      expect(byId.get(historical.id)).toMatchObject({ live: false, persisted: true, formatStatus: 'migration-required' })
+      expect(byId.get(historical.id)).toMatchObject({
+        live: false, persisted: true, formatStatus: 'migration-required', modifiedAt: historicalSnapshot.modifiedAt,
+      })
       expect(byId.get(current.id)).toMatchObject({ live: false, persisted: true, formatStatus: 'current' })
       expect(byId.get(unknown.id)).toMatchObject({ live: false, persisted: true })
       expect(byId.get(unknown.id)).not.toHaveProperty('formatStatus')
-      expect(byId.get(shared.id)).toMatchObject({ live: true, persisted: true, formatStatus: 'current' })
+      expect(byId.get(unknown.id)).not.toHaveProperty('modifiedAt')
+      expect(byId.get(shared.id)).toMatchObject({
+        live: true, persisted: true, formatStatus: 'current', modifiedAt: sharedSnapshot.modifiedAt,
+      })
       expect(byId.get(liveOnly.id)).toMatchObject({ live: true, persisted: false, formatStatus: 'current' })
+      expect(byId.get(liveOnly.id)).not.toHaveProperty('modifiedAt')
       expect(list).toHaveBeenCalledTimes(1)
       expect(stat).not.toHaveBeenCalled()
       expect(open).not.toHaveBeenCalled()
       expect(TestPersistence.readCalls).toEqual([])
       expect(await ctx.sessionQuery.listSessions()).toEqual(records)
       expect(list).toHaveBeenCalledTimes(1)
-      const snapshots = await list()
       stat.mockImplementation(async id => snapshots.find(row => row.header.id === id))
       const filters = [{ kind: 'id' as const, values: records.map(row => row.header.id) }]
       expect(await ctx.sessionQuery.filterSessions(filters)).toEqual(records)

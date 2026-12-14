@@ -1230,23 +1230,25 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     })
   })
 
-  it('reports format metadata from the highest physical generation without body reads', async () => {
+  it('reports metadata from the highest physical generation without body reads', async () => {
     const header = meta('metadata-highest', '/work')
+    const accessedAt = new Date('2024-04-02T12:00:00Z')
     readTally.enabled = true
     for (const version of [0, 3, SESSION_FORMAT_VERSION]) {
       const path = generationLogPath(root, header.cwd, header.id, version, 'none')
       await mkdir(dirname(path), { recursive: true })
       const physical = version === 0 ? releasedV0Header(header) : { ...toHeaderLine(header), version }
       await writeFile(path, `${JSON.stringify(physical)}\n`)
+      const modifiedAt = Date.UTC(2024, 3, 1, 12, -version, 0, 125)
+      await utimes(path, accessedAt, new Date(modifiedAt))
       const formatStatus = version === SESSION_FORMAT_VERSION ? 'current' : 'migration-required'
+      const expected = { formatStatus, modifiedAt, location: { kind: 'jsonl', path } }
       expect(await ctx.sessionPersistence.stat(header.id)).toMatchObject({
         header: { version: SESSION_FORMAT_VERSION },
-        formatStatus,
-        location: { kind: 'jsonl', path },
+        ...expected,
       })
       const [listed] = await ctx.sessionPersistence.list()
-      expect(listed?.formatStatus).toBe(formatStatus)
-      expect(listed?.location).toEqual({ kind: 'jsonl', path })
+      expect(listed).toMatchObject(expected)
       expect(readTally.bySuffix.size).toBe(0)
     }
   })
@@ -1460,11 +1462,16 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     const pending = await ctx.sessionPersistence.stat(m.id)
     const pendingRows = await ctx.sessionPersistence.list()
     expect(pendingRows.map(s => s.header.id)).toContain(m.id)
+    expect(pending).not.toHaveProperty('modifiedAt')
     expect(pending?.sizeBytes).toBeUndefined()
     expect(pending?.formatStatus).toBeUndefined()
     expect(pending?.location).toBeUndefined()
-    expect(pendingRows.find(s => s.header.id === m.id)?.formatStatus).toBeUndefined()
-    expect(pendingRows.find(s => s.header.id === m.id)?.location).toBeUndefined()
+    const pendingRow = pendingRows.find(s => s.header.id === m.id)
+    expect(pendingRow).not.toHaveProperty('modifiedAt')
+    expect(pendingRow?.formatStatus).toBeUndefined()
+    expect(pendingRow?.location).toBeUndefined()
+    const observePending = await ctx.sessionPersistence.prepareStats!([m.id])
+    expect(await observePending(m.id)).toEqual(pending)
 
     await handle.append(oneTurnLog())
     expect((await stat(dir)).isDirectory()).toBe(true)
@@ -2969,22 +2976,30 @@ describe('JsonlSessionPersistence listing concurrency', () => {
     expect(await scan(ids)).toBe(small)
   })
 
-  it('observes a fresh revision after listing the project layout', async () => {
+  it('observes a fresh revision and file mtime after listing the project layout', async () => {
     const source = meta('fresh-batch-source', '/project-a')
     const other = meta('fresh-batch-other', '/project-b')
     const events = oneTurnLog()
     const persistence = listingCtx.sessionPersistence
     await writeLog(persistence, source, events)
     await writeLog(persistence, other, events)
+    const path = rawLogPath(listingRoot, source.cwd, source.id)
+    const before = new Date('2024-04-01T12:00:00Z')
+    await utimes(path, before, before)
     const old = (await persistence.list()).find(row => row.header.id === source.id)!
+    expect(old.modifiedAt).toBe(before.getTime())
     const observe = await persistence.prepareStats!([source.id, other.id])
 
     const writer = await persistence.open(source.id, 'write')
     await writer.append([{ type: 'turn/start', seq: SessionSeq(events.length), time: 100, data: { turn: 2 } }])
     await writer.close()
+    const after = new Date('2024-04-01T13:00:00Z')
+    await utimes(path, before, after)
     const observed = await observe(source.id)
     expect(observed?.revision).not.toBe(old.revision)
+    expect(observed?.modifiedAt).toBe(after.getTime())
     expect(observed).toEqual(await persistence.stat(source.id))
+    expect((await persistence.list()).find(row => row.header.id === source.id)?.modifiedAt).toBe(after.getTime())
   })
 
   it('rejects a duplicate id added after listing without hiding another batch item', async () => {

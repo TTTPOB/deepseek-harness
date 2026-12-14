@@ -26,6 +26,8 @@ interface SessionRecord {
   persisted: boolean
   /** Current for live Sessions; otherwise the persistence format status when reported. */
   formatStatus?: 'current' | 'migration-required'
+  /** Last modification of the persisted session, in Unix epoch milliseconds, when reported. */
+  modifiedAt?: number
 }
 ```
 

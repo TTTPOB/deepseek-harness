@@ -57,7 +57,9 @@ pageSessions({ filters?, limit, cursor? }) 固定最新优先的不可变元数�
 
 pageEvents({ sessionId, afterSeq?, types?, limit, includeText? }) 每页只观察一次来源，按 seq 升序返回原始事件元数据（包括结构事件），不折叠 surface。afterSeq 是排他的下界，默认 -1；types 使用 OR，空列表无匹配；includeText 默认 false，只有本页发出的事件才提取语义文本。结果携带同次观察的 session header 和 capturedThroughSeq；观察中仍有匹配事件时才返回 nextAfterSeq。续页是新的观察，允许看到新追加事件。
 
-完整列表、非精确 id 筛选和会话 trace 共用持久化 header catalog，成功刷新后在 metadataCacheTtlMs 内复用；每次读取仍叠加当前 live store。默认跨进程或存储变化最多有 5 秒可见性延迟，TTL 到期后的下一次读取重扫存储；TTL 为 0 时每次读取重新列举。持久化实例身份变化立即阻止旧 catalog 复用；本机会话创建和卸载使 catalog 失效，查询服务卸载清空缓存。同时启动的冷列表读取各自拥有取消信号，可能并行扫描；缓存只复用已成功完成的列举。精确 id 筛选及冷事件读取仍逐 id stat。首次列举和到期刷新仍需完整扫描元数据，冷事件首次读取仍需完整加载与 prepare 日志。
+完整列表、非精确 id 筛选和会话 trace 共用持久化元数据目录，成功刷新后在 metadataCacheTtlMs 内复用；每次读取仍叠加当前 live store。默认跨进程或存储变化最多有 5 秒可见性延迟，TTL 到期后的下一次读取重扫存储；TTL 为 0 时每次读取重新列举。持久化实例身份变化立即阻止旧 catalog 复用；本机会话创建和卸载使 catalog 失效，查询服务卸载清空缓存。同时启动的冷列表读取各自拥有取消信号，可能并行扫描；缓存只复用已成功完成的列举。精确 id 筛选及冷事件读取仍逐 id stat。首次列举和到期刷新仍需完整扫描元数据，冷事件首次读取仍需完整加载与 prepare 日志。
+
+`SessionRecord.modifiedAt` 是持久化会话的最后修改时间，以 Unix 纪元毫秒计。只要持久化提供方报告该时间，列表、元数据分页及精确 id 查询就会返回它，即使 header 来自实时会话。仅在内存中或尚未落盘的会话可能没有修改时间。基于列表的读取在持久化元数据目录刷新后看到变化；精确 id 查询通过 `stat` 从提供方读取，分页续页则保留原快照中的时间。排序仍按创建时间。
 
 ### 同步采样
 

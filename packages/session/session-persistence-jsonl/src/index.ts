@@ -234,6 +234,11 @@ function fileRevision(identity: JsonlPhysicalIdentity): PersistenceRevision {
   ].join(':'))
 }
 
+/** Express the observed file mtime in whole Unix milliseconds. */
+function fileModifiedAt(identity: JsonlPhysicalIdentity): number {
+  return Number(identity.mtimeNs / 1_000_000n)
+}
+
 /** Whether a filesystem error means absence; every non-ENOENT failure must surface. */
 function isENOENT(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
@@ -667,6 +672,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
           ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalChildrenRevision(id, signal)}`)
           : fileRevision(identity),
+        modifiedAt: fileModifiedAt(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: selected.sourcePath },
       }
@@ -712,6 +718,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
           ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalChildrenRevision(artifact.header.id, signal, childrenByParent.get(artifact.header.id) ?? [])}`)
           : fileRevision(identity),
+        modifiedAt: fileModifiedAt(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: artifact.path },
       })
@@ -1444,7 +1451,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @returns the readable artifacts with their stat identities.
    */
   private async listArtifacts(signal?: AbortSignal): Promise<Array<GenerationHeader & {
-    path: string; sourceVersion: number; identity: JsonlPhysicalIdentity
+    path: string
+    sourceVersion: number
+    identity: JsonlPhysicalIdentity
   }>> {
     signal?.throwIfAborted()
     const generations = await this.listCheckedGenerations(signal)

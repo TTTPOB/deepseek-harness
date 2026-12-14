@@ -3,7 +3,7 @@ import type { SessionId, SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionFormatUnsupportedError, SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { generationLogPath } from '../src/format.ts'
@@ -130,17 +130,26 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
     },
   )
 
-  it('invalidates lightweight revisions on child membership and contents while retaining stable tokens', async () => {
+  it('updates the historical revision for child changes without using the child mtime', async () => {
     const f = await fixture()
-    const revision = async () => (await f.ctx.sessionPersistence.stat(f.parent))!.revision
-    const first = await revision()
-    expect(await revision()).toBe(first)
-    await f.write('child', [f.descriptor], true)
-    const added = await revision()
-    expect(added).not.toBe(first)
-    expect((await f.ctx.sessionPersistence.list()).find(row => row.header.id === f.parent)?.revision).toBe(added)
+    const parentPath = generationLogPath(f.root, undefined, f.parent, 3, compression)
+    const parentTime = new Date('2024-04-01T12:00:00Z')
+    await utimes(parentPath, parentTime, parentTime)
+    const persistence = f.ctx.sessionPersistence
+    const first = (await persistence.stat(f.parent))!
+    expect(await persistence.stat(f.parent)).toEqual(first)
+    const childPath = await f.write('child', [f.descriptor], true)
+    const childTime = new Date('2024-04-02T12:00:00Z')
+    await utimes(childPath, childTime, childTime)
+    const added = (await persistence.stat(f.parent))!
+    expect(added.revision).not.toBe(first.revision)
+    expect(added.modifiedAt).toBe(parentTime.getTime())
+    expect((await persistence.list()).find(row => row.header.id === f.parent)).toMatchObject({
+      revision: added.revision,
+      modifiedAt: parentTime.getTime(),
+    })
     await f.write('child', [f.descriptor, { type: 'feedback/record', seq: 1, time: 3, data: {} }], true)
-    expect(await revision()).not.toBe(added)
+    expect((await persistence.stat(f.parent))?.revision).not.toBe(added.revision)
   })
 
   it('refreshes one listing catalog for multiple historical parents and keeps standalone stats fresh', async () => {

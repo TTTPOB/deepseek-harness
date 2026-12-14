@@ -75,22 +75,25 @@ export class SessionCorpus {
     const persisted = persistence === undefined ? [] : await this.listMetadata(persistence, signal)
     signal?.throwIfAborted()
     const records = new Map<SessionId, SessionRecord>()
-    for (const { header, formatStatus } of persisted) {
+    for (const { header, formatStatus, modifiedAt } of persisted) {
       records.set(header.id, {
         header: structuredClone(header),
         live: false,
         persisted: true,
         ...(formatStatus === undefined ? {} : { formatStatus }),
+        ...(modifiedAt === undefined ? {} : { modifiedAt }),
       })
     }
     for (const session of this._ctx.sessions.list()) {
       const durable = records.get(session.id)
       if (durable !== undefined) assertSessionHeadersCompatible(session.header, durable.header)
+      const modifiedAt = durable?.modifiedAt
       records.set(session.id, {
         header: structuredClone(session.header),
         live: true,
         persisted: durable !== undefined,
         formatStatus: 'current',
+        ...(modifiedAt === undefined ? {} : { modifiedAt }),
       })
     }
     return [...records.values()].sort(compareSessions)
@@ -125,9 +128,11 @@ export class SessionCorpus {
       if (live !== undefined && durable !== undefined) assertSessionHeadersCompatible(live.header, durable.header)
       const header = live?.header ?? durable?.header
       const formatStatus = live !== undefined ? 'current' : durable?.formatStatus
+      const modifiedAt = durable?.modifiedAt
       if (header !== undefined) records.push({
         header: structuredClone(header), live: live !== undefined, persisted: durable !== undefined,
         ...(formatStatus === undefined ? {} : { formatStatus }),
+        ...(modifiedAt === undefined ? {} : { modifiedAt }),
       })
     }
     return records.sort(compareSessions)

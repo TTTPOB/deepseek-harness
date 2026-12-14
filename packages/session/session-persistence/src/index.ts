@@ -57,6 +57,8 @@ export interface SessionPersistenceSnapshot {
   readonly revision: SessionPersistenceRevision
   /** Logical event count, when the backend can provide it cheaply from metadata; otherwise absent. */
   readonly eventCount?: number
+  /** Storage modification time in Unix milliseconds, when known; otherwise absent. */
+  readonly modifiedAt?: number
   /** Physical artifact byte size, when the backend can provide it cheaply (JSONL); otherwise absent. */
   readonly sizeBytes?: number
   /**
