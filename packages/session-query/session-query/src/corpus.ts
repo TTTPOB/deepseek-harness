@@ -87,13 +87,12 @@ export class SessionCorpus {
     for (const session of this._ctx.sessions.list()) {
       const durable = records.get(session.id)
       if (durable !== undefined) assertSessionHeadersCompatible(session.header, durable.header)
-      const modifiedAt = durable?.modifiedAt
       records.set(session.id, {
+        ...durable,
         header: structuredClone(session.header),
         live: true,
         persisted: durable !== undefined,
         formatStatus: 'current',
-        ...(modifiedAt === undefined ? {} : { modifiedAt }),
       })
     }
     return [...records.values()].sort(compareSessions)
