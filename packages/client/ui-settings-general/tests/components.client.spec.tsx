@@ -200,14 +200,30 @@ describe('GeneralSection', () => {
     expect(renderSlot).not.toHaveBeenCalled()
   })
 
-  it('declares registration dividers without styling internal roots', () => {
-    const css = readFileSync(
-      resolve(import.meta.dirname, '../src/client/GeneralSection.module.css'), 'utf8',
+  it('separates registrations, skipping empty outlets and keeping fragments together', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../src/client/GeneralSection.module.css'), 'utf8')
+    const { container } = render(
+      <div className="card">
+        <style>{'.row, [data-slot-error] { border-bottom: 1px solid currentColor; }'}</style>
+        <style>{css.replaceAll('var(--dsw-alias-border-l2)', 'currentColor')}</style>
+        <div data-slot="settings.general.group"><div data-slot-item=""><div data-slot="rows">
+          <div data-slot-item=""><p>First</p><p>Second</p></div>
+          <div data-slot-item="" />
+          <div data-slot-error="">Error</div>
+          <div data-slot-item="" />
+        </div></div></div>
+      </div>,
     )
-    expect(css).toContain(".card > [data-slot='settings.general.group'] > [data-slot-item] > [data-slot] > [data-slot-item] > :last-child,")
-    expect(css).toContain('[data-slot-item]:where(:not(:has(~ [data-slot-error], ~ [data-slot-item] > *))) > :last-child,')
-    expect(css).not.toContain(".section > [data-slot='settings.general.item']")
-    expect(css).not.toContain(':global(')
+    const divided = (): string[] => Array.from(container.querySelectorAll('p, [data-slot-error]'))
+      .filter(row => getComputedStyle(row).borderBottomStyle === 'solid').map(row => row.textContent)
+    expect(divided()).toEqual(['Second'])
+    const late = document.createElement('p')
+    late.className = 'row'
+    late.textContent = 'Late'
+    screen.getByText('Error').nextElementSibling!.append(late)
+    expect(divided()).toEqual(['Second', 'Error'])
+    late.remove()
+    expect(divided()).toEqual(['Second'])
   })
 })
 
