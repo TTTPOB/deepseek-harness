@@ -7,15 +7,14 @@ it.each([
   { executionMode: 'persistent-in-memory', replScoped: true },
   { executionMode: 'persistent-in-memory', replScoped: false },
   { executionMode: 'vm-script' },
-] as const)('passes named text through type stripping and reports a misplaced closer: %j', async (config) => {
+] as const)('passes named text through type stripping and executes code after the closing tag: %j', async (config) => {
   const { runtime } = await mountRuntime(new Context(), config)
   const text = '"quotes" \\ ${literal}\r\n' + String.fromCharCode(96).repeat(9)
   const prefix = config.executionMode === 'per-call' ? 'return ' : ''
-  const program = 'const s: string = @<<TEXT\r\n' + text + '\r\nTEXT\r\n; ' + prefix + 's'
-  expect(await runtime.run(runtime.resolve({ program, bindings: [] }))).toMatchObject({ value: text, output: [] })
-  const result = await runtime.run(runtime.resolve({ program: 'inspect(@<<TEXT\nbody\nTEXT)', bindings: [] }))
-  expect(result.error?.kind).toBe('exception')
-  expect(result.error?.message).toMatch(/^SyntaxError at 1:9: Unterminated raw string literal; put TEXT alone/)
+  const program = 'const s: string = @<<TEXT\r\n' + text + '\r\n  TEXT; ' + prefix + 's.toUpperCase()'
+  expect(await runtime.run(runtime.resolve({ program, bindings: [] }))).toMatchObject({ value: text.toUpperCase(), output: [] })
+  const result = await runtime.run(runtime.resolve({ program: 'inspect(@<<TEXT\nbody\nTEXT);', bindings: [] }))
+  expect(result.output).toEqual([{ type: 'text', text: 'body\n' }])
 })
 
 describe.each(['per-call', 'persistent-in-memory'] as const)('%s raw text execution', (executionMode) => {

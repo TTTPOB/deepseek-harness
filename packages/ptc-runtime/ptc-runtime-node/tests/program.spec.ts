@@ -22,9 +22,10 @@ describe('named raw literals', () => {
     expect(preprocessRawStrings(empty).split('\n')).toHaveLength(2)
   })
 
-  it('requires a complete matching line and resumes the expression after it', () => {
-    const body = ' END\nEND \nEND;\nEND)\nENDmore\nend\nEND\rtext\nEND\u2028still body'
-    expect(value('(() => { return [@<<END\n' + body + '\nEND\n, @<<B\nx\nB\n.toUpperCase(), @``y``] })()')).toEqual([body, 'X', 'y'])
+  it.each(['\n', '\r\n'])('resumes code after the first matching tag with %j', (eol) => {
+    const body = ['  END_X', 'ENDPOINT', 'END2', 'end', '  indented'].join(eol)
+    expect(value(['[@<<END', body, ' \tEND, @<<B', 'x', 'B.toUpperCase(), @``y``]'].join(eol))).toEqual([body, 'X', 'y'])
+    expect(() => prepareProgram(['const x = @<<END', 'body', '  END;', 'const bad = ;'].join(eol), 'script')).toThrow('SyntaxError at 4:13:')
     expect(value('(() => { return\n@<<END\nx\nEND\n})()')).toBeUndefined()
   })
 
@@ -39,7 +40,8 @@ describe('named raw literals', () => {
 
   it('retains named tokens and original locations on the supplemental parser fallback', () => {
     expect(() => prepareProgram('const x = @<<A\n@``broken\nA\n; const bad = ;', 'script')).toThrow('SyntaxError at 4:15:')
-    expect(() => preprocessRawStrings('const bad = ;\n@<<END\nEND;')).toThrow('SyntaxError at 2:1: Unterminated raw string literal; put END alone')
+    expect(value('@<<END\nEND;')).toBe('')
+    expect(() => preprocessRawStrings('const bad = ;\n@<<END\nENDX')).toThrow('SyntaxError at 2:1: Unterminated raw string literal')
   })
 })
 

@@ -70,7 +70,7 @@ Profile editors can import `resolvePersistentExecution` from `@deepseek-ai/dsh-p
 ### Execution and results
 
 <a id="raw-text-literals"></a>
-All modes accept verbatim text. Start with `@<<END` immediately followed by LF or CRLF. The name must match `[A-Za-z_][A-Za-z0-9_]*`. The first matching name alone at column 1 followed by LF, CRLF or end of input closes the text. Resume code, including closing parentheses, on the next line. If a line of text is exactly `END`, choose a different name for both markers.
+All modes accept verbatim text. Start with `@<<END` immediately followed by LF or CRLF. The name must match `[A-Za-z_][A-Za-z0-9_]*`. The first line starting with the name after optional spaces or tabs closes the text unless the next character matches `[A-Za-z0-9_]`. Code can follow the name immediately, as in `END;` or `END);`. `ENDPOINT` and `  END_X` remain text. Choose another name if a body line would close the literal.
 
 The opening line break and one line break before the closing marker are omitted. A closing marker on the very next line gives an empty string. Add a blank line before the marker to retain a trailing newline. All other text, including CRLF, backticks, backslashes and `${...}`, stays literal. Malformed or unclosed literals report the opening position. When the parser can locate a type-stripping failure, diagnostics show the original line and one-based line and column.
 

@@ -32,8 +32,10 @@ function readRawRange(source: string, start: number): RawRange | undefined {
     if (!name) throw new RawSyntaxError(start, 'Expected @<<NAME followed immediately by LF or CRLF; NAME must match [A-Za-z_][A-Za-z0-9_]*.')
     const bodyStart = header.lastIndex
     for (let line = bodyStart; line < source.length;) {
-      const end = line + name.length
-      if (source.startsWith(name, line) && (end === source.length || source[end] === '\n' || source.startsWith('\r\n', end))) {
+      let tag = line
+      while (source[tag] === ' ' || source[tag] === '\t') tag += 1
+      const end = tag + name.length
+      if (source.startsWith(name, tag) && !/\w/.test(source.charAt(end))) {
         const bodyEnd = line === bodyStart ? line : line - (source[line - 2] === '\r' ? 2 : 1)
         return { start, bodyStart, bodyEnd, end }
       }
@@ -41,7 +43,7 @@ function readRawRange(source: string, start: number): RawRange | undefined {
       if (lf < 0) break
       line = lf + 1
     }
-    throw new RawSyntaxError(start, `Unterminated raw string literal; put ${name} alone at column 1 and resume code on the next line.`)
+    throw new RawSyntaxError(start, `Unterminated raw string literal; start a line with ${name} (indentation and trailing code are allowed).`)
   }
   if (!source.startsWith('@``', start)) return undefined
   let index = start + 1

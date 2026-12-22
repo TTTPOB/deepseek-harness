@@ -149,7 +149,7 @@ function scopedReplMode(outputInstructions: string, disableNodeApi: boolean): Ex
 
 function resolveMode(config: ResolvedConfig): ExecutionMode {
   const outputInstructions = 'Use inspect(...values) to display output. Do not use console.'
-    + ' For verbatim text, write @<<END followed by a newline, the text, then END alone at column 1 on its own line. Resume code on the next line. The opening and closing line breaks are omitted; add a blank line before END for a trailing newline. Quotes, backslashes and ${...} stay literal. If a body line is END, choose another identifier for both markers.'
+    + ' For verbatim text, write @<<END followed by a newline, the text, then END at the start of a line. Spaces or tabs may precede END and code may follow it, as in `END;` or `END);`. The opening and closing line breaks are omitted; add a blank line before END for a trailing newline. Quotes, backslashes and ${...} stay literal. If a body line starts with the word END after indentation, choose another identifier for both markers.'
   const disableNodeApi = config.disableNodeApi
   switch (config.executionMode) {
     case 'per-call': return {
