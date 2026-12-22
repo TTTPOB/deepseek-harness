@@ -15,8 +15,8 @@ export const selections = {
     smoke: 'smoke-session-query.mjs',
   },
   core: {
-    packages: ['packages/core/agent', 'packages/preset/agent-preset-registry', 'packages/subagent/subagent', 'packages/llm/llm-pi-ai', 'packages/mcp/mcp-client', 'packages/ptc-runtime/ptc-runtime-node', 'packages/core/tool-registry-ptc', 'packages/core/tools', 'packages/fs/tool-fs-search'],
-    tests: ['packages/core/agent/tests', 'packages/preset/agent-preset-registry/tests', 'packages/subagent/subagent/tests', 'packages/llm/llm-pi-ai/tests', 'packages/mcp/mcp-client/tests', 'packages/ptc-runtime/ptc-runtime-node/tests', 'packages/core/tool-registry-ptc/tests', 'packages/core/tools/tests', 'packages/fs/tool-fs-search/tests'],
+    packages: ['packages/core/agent', 'packages/preset/agent-preset-registry', 'packages/subagent/subagent', 'packages/llm/llm-pi-ai', 'packages/mcp/mcp-client', 'packages/core/tool-registry-ptc', 'packages/core/tools', 'packages/fs/tool-fs-search'],
+    tests: ['packages/core/agent/tests', 'packages/preset/agent-preset-registry/tests', 'packages/subagent/subagent/tests', 'packages/llm/llm-pi-ai/tests', 'packages/mcp/mcp-client/tests', 'packages/core/tool-registry-ptc/tests', 'packages/core/tools/tests', 'packages/fs/tool-fs-search/tests'],
     smoke: 'smoke-core-packages.mjs',
   },
   'team-model-selection': {

@@ -13,7 +13,7 @@ const expected = plan('core').packages
 const names = expected.map(pkg => pkg.name)
 const artifact = name => names.indexOf('@deepseek-ai/dsh-' + name)
 const tarballs = process.argv.slice(2).map(path => resolve(path))
-assert.equal(tarballs.length, names.length, 'Usage: node scripts/smoke-core-packages.mjs <agent.tgz> <registry.tgz> <subagent.tgz> <llm-pi-ai.tgz> <mcp-client.tgz> <ptc-runtime-node.tgz> <tool-registry-ptc.tgz> <tools.tgz> <tool-fs-search.tgz>')
+assert.equal(tarballs.length, names.length, 'Usage: node scripts/smoke-core-packages.mjs <agent.tgz> <registry.tgz> <subagent.tgz> <llm-pi-ai.tgz> <mcp-client.tgz> <tool-registry-ptc.tgz> <tools.tgz> <tool-fs-search.tgz>')
 const store = execFileSync('pnpm', ['--config.verify-deps-before-run=false', 'store', 'path'], { encoding: 'utf8', timeout: 60_000 }).trim()
 const root = await mkdtemp(join(tmpdir(), 'dsh-core-artifact-'))
 const run = (args, cwd = root) => execFileSync('pnpm', ['--config.verify-deps-before-run=false', '--store-dir', dirname(store), ...args], { cwd, stdio: 'inherit', timeout: 600_000 })
@@ -53,7 +53,7 @@ try {
     packages.push(await load(name))
   }
   const [agent, presets, , pi, mcp] = packages
-  const ptcRuntime = packages[artifact('ptc-runtime-node')]
+  const ptcRuntime = await load('@deepseek-ai/dsh-ptc-runtime-node')
   const { default: Schema } = await load('@deepseek-ai/schemastery')
   const [mcpConfig] = Schema.resolve({ transport: 'stdio', serverName: 'fixture', command: 'unused', maxBufferSize: 1048576 }, mcp.Config, {})
   assert.equal(mcpConfig.maxBufferSize, 1048576)
@@ -130,10 +130,8 @@ try {
   await ctx.plugin(Subprocess)
   await ctx.plugin(Sandbox, {})
   await ctx.plugin(SandboxPolicy, { mode: 'danger-full-access' })
-  const rawText = '"quotes\' C:\\temp ${literal} `tick`\n'
   for (const executionMode of ['per-call', 'persistent-in-memory']) {
     const fiber = await ctx.plugin(ptcRuntime.default, { executionMode })
-    const runtime = ctx.get('ptcRuntime')
     const executor = await ctx.plugin(ptcRegistry, { ptcNativeTools: ['context_compress'] })
     calls.length = 0
     const direct = await ctx.tools.execute({
@@ -143,20 +141,6 @@ try {
     assert.equal(direct.results[0].result.isError, false, JSON.stringify(direct.results[0].result))
     assert.equal(direct.results[1].result.error.info.code, 'UNKNOWN_TOOL')
     assert.deepEqual(calls, ['context_compress'])
-    const expression = '@``\n' + rawText + '``'
-    const raw = await runtime.run(runtime.resolve({ program: executionMode === 'per-call' ? 'return ' + expression : expression, bindings: [] }))
-    assert.equal(raw.value, rawText, executionMode)
-    const named = '@<<TEXT\n' + rawText + '\n  TEXT;\n'
-    const namedResult = await runtime.run(runtime.resolve({ program: executionMode === 'per-call' ? 'return ' + named : named, bindings: [] }))
-    assert.equal(namedResult.value, rawText, executionMode)
-    const failure = await runtime.run(runtime.resolve({ program: 'const command = "ssh h x "$HOME" y";', bindings: [] }))
-    assert.equal(failure.error?.kind, 'exception', executionMode)
-    assert.match(failure.error.message, /^SyntaxError at 1:27: /)
-    assert.match(failure.error.message, /\n  1 \| const command = .*\n    \| +\^$/)
-    const ordinary = '"a @``b`` c"'
-    const preserved = await runtime.run(runtime.resolve({ program: executionMode === 'per-call' ? 'return ' + ordinary : ordinary, bindings: [] }))
-    assert.equal(preserved.value, 'a @``b`` c', executionMode)
-
     await executor.dispose()
     await fiber.dispose()
   }
@@ -185,7 +169,7 @@ try {
   })
   const visible = join('project', 'src', 'visible.ts')
   assert.deepEqual(paths, [[visible], [join('project', 'src', 'ignored.ts'), visible]])
-  console.log('Core artifacts resolve through official Host peers; Config, PTC native exception API, awaited setup, preset leases, PTC raw text with parse locations and glob root and ignore handling passed. No personal plugins or Host process used.')
+  console.log('Core artifacts resolve through official Host peers; Config, PTC native exception API, awaited setup, preset leases and glob root and ignore handling passed. No personal plugins or Host process used.')
 } finally {
   if (ctx) await ctx.fiber.dispose()
   await rm(root, { recursive: true, force: true })

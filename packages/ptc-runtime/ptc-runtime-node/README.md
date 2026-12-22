@@ -69,13 +69,6 @@ Profile editors can import `resolvePersistentExecution` from `@deepseek-ai/dsh-p
 
 ### Execution and results
 
-<a id="raw-text-literals"></a>
-All modes accept verbatim text. Start with `@<<END` immediately followed by LF or CRLF. The name must match `[A-Za-z_][A-Za-z0-9_]*`. The first line starting with the name after optional spaces or tabs closes the text unless the next character matches `[A-Za-z0-9_]`. Code can follow the name immediately, as in `END;` or `END);`. `ENDPOINT` and `  END_X` remain text. Choose another name if a body line would close the literal.
-
-The opening line break and one line break before the closing marker are omitted. A closing marker on the very next line gives an empty string. Add a blank line before the marker to retain a trailing newline. All other text, including CRLF, backticks, backslashes and `${...}`, stays literal. Malformed or unclosed literals report the opening position. When the parser can locate a type-stripping failure, diagnostics show the original line and one-based line and column.
-
-Markers in ordinary strings, comments, regular expressions and template text remain literal. If the supplemental parser rejects a program, the runtime recognizes raw literals by tokenizing the source. At a lexical error, the unread suffix passes to Node without further conversion.
-
 In `per-call` mode, programs are async function bodies: top-level `await` and `return` work, and only erasable TypeScript is accepted. Node globals remain available, and a function body may declare a local `process`, including `const process = await import("node:process")`. A successful call returns its lossless-JSON value as `result.value` and captured text and images as ordered `result.output` entries. `result.sandbox` reports the selected mode, observed denial and the backend's full or partial enforcement independently of the program outcome.
 
 `inspect(...values)` uses binding-supplied text for an unchanged result passed directly as an argument. A host binding supplies this text through `PtcInspectableValue`; the program still receives the JSON object or array. Copies, selected fields, modified results, and results nested inside another value use ordinary formatting. The process owns the association with the original value and its initial snapshot; program properties do not carry it.
@@ -87,6 +80,8 @@ Inspectable data may contain host-issued Images. The provider preserves their pr
 For other values, `inspect(...values)` renders strings directly and uses Node's `util.inspect`, without depth, array-length or string-length preview limits. Undefined properties, Error objects and circular references remain visible. Registered Images are emitted directly or when Node's formatting reaches them in nested values, including Map entries, Set values and enumerable Symbol properties. Custom inspection methods determine which nested values are visited. Text and selected images follow argument order within the shared output budget. If object formatting throws, preceding inspected arguments remain visible. Each emitted text group ends in a newline; raw stream writes retain their original text.
 
 All execution modes provide the complete native Node console, whose stdout and stderr writes enter the captured output. Model instructions say: "Use inspect(...values) to display output. Do not use console."
+
+Model instructions also restrict raw template literals (`String.raw`) to short text whose backslashes must stay exactly as written, such as regular expressions. Other text, including file contents and commands, is requested as ordinary strings, and file contents as an array of quoted line strings joined with newlines.
 
 Captured output stops at `maxOutputBytes`: the runtime keeps an ordered text and image prefix, drops subsequent output, and sets `outputTruncated: true`. Execution and awaited tool calls continue, including during initialization; existing deadlines, cancellation, memory and control-message limits still apply. Completion values and failure diagnostics take priority within the combined budget, so finalization may shorten the retained prefix. Required completion values remain lossless and fail with `output-limit` if they cannot fit; oversized diagnostics are truncated without changing the failure kind. Truncation alone neither fails execution nor clears retained variables.
 

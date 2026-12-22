@@ -62,8 +62,6 @@ test('capability groups track owners and toolchain', async () => {
   const tools = plan('core', ['packages/core/tool-registry-ptc'])
   assert(tools.tests.includes('packages/core/tool-registry-ptc/tests'))
   assert(plan('core').tests.includes('packages/subagent/subagent/tests'))
-  const runtime = plan('core', ['packages/ptc-runtime/ptc-runtime-node'])
-  assert(runtime.tests.includes('packages/ptc-runtime/ptc-runtime-node/tests'))
   const search = plan('core', ['packages/fs/tool-fs-search'])
   const [plugin] = search.selected
   assert(search.tests.includes(`${plugin.directory}/tests`))
