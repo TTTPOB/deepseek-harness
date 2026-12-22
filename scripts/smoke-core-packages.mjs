@@ -146,7 +146,7 @@ try {
     const expression = '@``\n' + rawText + '``'
     const raw = await runtime.run(runtime.resolve({ program: executionMode === 'per-call' ? 'return ' + expression : expression, bindings: [] }))
     assert.equal(raw.value, rawText, executionMode)
-    const named = '@<<TEXT\n' + rawText + '\nTEXT\n'
+    const named = '@<<TEXT\n' + rawText + '\n  TEXT;\n'
     const namedResult = await runtime.run(runtime.resolve({ program: executionMode === 'per-call' ? 'return ' + named : named, bindings: [] }))
     assert.equal(namedResult.value, rawText, executionMode)
     const failure = await runtime.run(runtime.resolve({ program: 'const command = "ssh h x "$HOME" y";', bindings: [] }))
