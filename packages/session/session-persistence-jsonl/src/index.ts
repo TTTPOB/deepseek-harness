@@ -33,6 +33,7 @@ import {
   type SessionPersistenceRevision as PersistenceRevision,
 } from '@deepseek-ai/dsh-session-persistence'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
+import { freezeJson, SessionPager, type Frame } from './pager.ts'
 import { SessionWriteLease } from './lease.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -78,6 +79,9 @@ export type { JsonlCompression } from './format.ts'
  * log, so the memo only needs the sessions in flight between those steps.
  */
 const COLD_LOG_MEMO_MAX_ENTRIES = 2
+const DEFAULT_PAGE_CACHE_BYTES = 64 * 1024 * 1024
+// Bound the eager prefix independently of the size of the compressed file.
+const MAX_EAGER_PREFIX_BYTES = 4 * 1024 * 1024
 
 const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
 /**
@@ -121,6 +125,8 @@ export interface Config {
    * fingerprints). Defaults to 3.
    */
   listConcurrency?: number
+  /** Shared decoded-frame budget in bytes; defaults to 64 MiB. Zero disables paging. */
+  pageCacheBytes?: number
 }
 
 /** Logical header paired with the catalog's selected physical-generation classification. */
@@ -137,6 +143,7 @@ interface FrozenStoredEvents extends SessionHandleReadResult {
 /** State shared by prepared historical and published current logs. */
 interface StoredLogBase extends FrozenStoredEvents {
   readonly meta: SessionHeader
+  readonly decodedBytes: number
   readonly tornTruncateTo: number | undefined
   /** Complete events recovered from the torn final frame; the write path rewrites them durably. */
   readonly recoveredTail: SessionEvent[]
@@ -163,31 +170,9 @@ interface PreparedStoredLog extends StoredLogBase {
 /** A validated logical log, either durable current state or prepared historical state. */
 type StoredLog = CurrentStoredLog | PreparedStoredLog
 
-/** Deep-freeze acyclic stored JSON; its arrays contain only indexed JSON values. */
-function freezeStoredEvent(event: SessionEvent): void {
-  const pending: object[] = [event]
-  while (pending.length > 0) {
-    // The non-empty check proves an object remains to visit.
-    // oxlint-disable-next-line typescript/no-non-null-assertion
-    const current = pending.pop()!
-    Object.freeze(current)
-    if (Array.isArray(current)) {
-      for (let index = 0; index < current.length; index += 1) {
-        const child: unknown = current[index]
-        if (child !== null && typeof child === 'object') pending.push(child)
-      }
-    } else {
-      for (const key in current) {
-        const child = (current as Record<string, unknown>)[key]
-        if (child !== null && typeof child === 'object') pending.push(child)
-      }
-    }
-  }
-}
-
 /** Establish immutable sharing for one decoded event graph and report that state. */
 function freezeStoredEvents(events: SessionEvent[]): FrozenStoredEvents {
-  for (const event of events) freezeStoredEvent(event)
+  for (const event of events) freezeJson(event)
   Object.freeze(events)
   return { eventState: 'shared-frozen', events }
 }
@@ -213,12 +198,12 @@ interface CatalogEntry {
   readonly dir: string
 }
 
-/** One backend-owned historical preparation shared by its current callers. */
-interface MigrationPreparation {
+/** One decode shared by callers that selected the same physical revision. */
+interface Preparation<T extends StoredLog> {
   readonly sourcePath: string
   readonly sourceRevision: PersistenceRevision
   readonly controller: AbortController
-  readonly promise: Promise<PreparedStoredLog>
+  readonly promise: Promise<T>
   settled: boolean
   waiters: number
 }
@@ -346,6 +331,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /** Serializable settings for an independent read-only query worker, with the original absolute root. */
   get jsonlReaderConfig(): Config {
     return { root: this.root, compression: this.compression,
+      ...this.config.pageCacheBytes === undefined ? {} : { pageCacheBytes: this.config.pageCacheBytes },
       ...this.config.listConcurrency === undefined ? {} : { listConcurrency: this.config.listConcurrency } }
   }
 
@@ -381,7 +367,11 @@ export class JsonlSessionPersistence extends SessionPersistence {
    */
   private listedHeaders = new Map<string, ListedHeader>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
-  private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
+  private readonly migrationPreparations = new Map<SessionId, Preparation<PreparedStoredLog>>()
+  private readonly currentPreparations = new Map<SessionId, Preparation<CurrentStoredLog>>()
+  private readonly tracker: JsonlBackendTracker
+  private readonly pager?: SessionPager
+  private readonly budget: number
   /**
    * Shared directory catalog: one entry per discoverable Session directory,
    * keyed by that directory. Historical related-source lookups reuse it across
@@ -395,9 +385,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @param config - JSONL root, physical encoding, and listing concurrency.
    * @param tracker - handle bookkeeping; omitted creates bookkeeping for legacy reads.
    */
-  constructor(ctx: Context, public config: Config,
-    private readonly tracker = new JsonlBackendTracker('session-persistence-jsonl')) {
+  constructor(ctx: Context, public config: Config, tracker?: JsonlBackendTracker) {
     super(ctx)
+    this.tracker = tracker ?? new JsonlBackendTracker('session-persistence-jsonl')
     /* v8 ignore next 5 -- generated catalog and Session source share one build-time version owner. */
     if (sessionFormatCatalog.currentVersion !== SESSION_FORMAT_VERSION) {
       throw new Error(
@@ -408,6 +398,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
     // Resolve once so later process.cwd() changes cannot split one backend across roots.
     this.root = resolve(config.root)
     this.compression = config.compression ?? DEFAULT_COMPRESSION
+    this.budget = config.pageCacheBytes ?? DEFAULT_PAGE_CACHE_BYTES
+    if (this.compression === 'zstd' && this.budget > 0) {
+      this.pager = new SessionPager(this.budget)
+      // A standalone reader (including SQLite import) does not own live writes.
+      if (tracker) ctx.provide('sessionPager', this.pager)
+    }
     this.listLimit = pLimit(config.listConcurrency ?? DEFAULT_LIST_CONCURRENCY)
     this.generationFormat = {
       currentVersion: sessionFormatCatalog.currentVersion,
@@ -741,32 +737,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
     if (selected.sourceVersion < SESSION_FORMAT_VERSION) {
       const sourceRevision = fileRevision(await stat(selected.sourcePath, { bigint: true }))
       signal?.throwIfAborted()
-      let preparation = this.migrationPreparations.get(id)
-      if (preparation === undefined
-        || preparation.sourcePath !== selected.sourcePath
-        || preparation.sourceRevision !== sourceRevision) {
-        const controller = new AbortController()
-        const promise = this.loadStoredMigration(id, selected, sourceRevision, controller.signal)
-        preparation = {
-          sourcePath: selected.sourcePath,
-          sourceRevision,
-          controller,
-          promise,
-          settled: false,
-          waiters: 0,
-        }
-        this.migrationPreparations.set(id, preparation)
-        const created = preparation
-        const release = (): void => {
-          created.settled = true
-          if (this.migrationPreparations.get(id) === created) {
-            this.migrationPreparations.delete(id)
-          }
-        }
-        void promise.then(release, release)
-      }
-      signal?.throwIfAborted()
-      return this.waitForPreparation(id, preparation, signal)
+      return this.sharePreparation(this.migrationPreparations, id, selected.sourcePath, sourceRevision,
+        shared => this.loadStoredMigration(id, selected, sourceRevision, shared), signal)
     }
     if (selected.sourceVersion > SESSION_FORMAT_VERSION) {
       const header = await this.readGenerationHeader(selected, id, signal)
@@ -783,21 +755,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         { kind: 'jsonl', path: selected.sourcePath },
       )
     }
-    const probe = fileRevision(await stat(selected.sourcePath, { bigint: true }))
-    const memoized = this.coldLogMemo.get(id)
-    if (memoized?.status === 'current' && memoized.revision === probe) {
-      this.coldLogMemo.delete(id)
-      this.coldLogMemo.set(id, memoized)
-      return memoized
-    }
-    const current = await readStableJsonlFile(selected.sourcePath, signal)
-    return this.decodeStoredLog(
-      selected.sourcePath,
-      id,
-      current.bytes,
-      fileRevision(current.identity),
-      signal,
-    )
+    return this.readStoredLog(selected.sourcePath, id, signal)
   }
 
   /** Probe the memo and otherwise decode one historical generation under backend cancellation. */
@@ -823,12 +781,29 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return this.prepareStoredMigration(id, selected, signal)
   }
 
-  /** Await shared preparation for one caller and abort it only after its last waiter leaves. */
-  private async waitForPreparation(
+  /** Cancel a shared read only when its last waiter leaves. */
+  private async sharePreparation<T extends StoredLog>(
+    active: Map<SessionId, Preparation<T>>,
     id: SessionId,
-    preparation: MigrationPreparation,
+    sourcePath: string,
+    sourceRevision: PersistenceRevision,
+    load: (signal: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
-  ): Promise<PreparedStoredLog> {
+  ): Promise<T> {
+    signal?.throwIfAborted()
+    let preparation = active.get(id)
+    if (!preparation || preparation.sourcePath !== sourcePath || preparation.sourceRevision !== sourceRevision) {
+      const controller = new AbortController()
+      const promise = load(controller.signal)
+      preparation = { sourcePath, sourceRevision, controller, promise, settled: false, waiters: 0 }
+      active.set(id, preparation)
+      const created = preparation
+      const release = (): void => {
+        created.settled = true
+        if (active.get(id) === created) active.delete(id)
+      }
+      void promise.then(release, release)
+    }
     preparation.waiters += 1
     try {
       return await waitWithAbort(preparation.promise, signal)
@@ -836,9 +811,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       preparation.waiters -= 1
       if (preparation.waiters === 0 && !preparation.settled) {
         /* v8 ignore else -- a newer selected source may already own this id's preparation slot. */
-        if (this.migrationPreparations.get(id) === preparation) {
-          this.migrationPreparations.delete(id)
-        }
+        if (active.get(id) === preparation) active.delete(id)
         preparation.controller.abort()
       }
     }
@@ -905,6 +878,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       recoveredTail: [],
       inheritedEventCount: SessionLogOffset(prepared.artifact.inheritedEventCount),
       revision: fileRevision(prepared.sourceIdentity),
+      decodedBytes: Number(prepared.sourceIdentity.size),
       publication: { source: selected, value: prepared },
     }
     this.memoizeStoredLog(id, stored)
@@ -931,6 +905,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       recoveredTail: stored.recoveredTail,
       inheritedEventCount: stored.inheritedEventCount,
       revision: fileRevision(identity),
+      decodedBytes: stored.decodedBytes,
     }
     this.memoizeStoredLog(id, published)
     return published
@@ -969,14 +944,17 @@ export class JsonlSessionPersistence extends SessionPersistence {
   async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
     signal?.throwIfAborted()
     const probe = fileRevision(await stat(path, { bigint: true }))
+    signal?.throwIfAborted()
     const memoized = this.coldLogMemo.get(expectedId)
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(expectedId)
       this.coldLogMemo.set(expectedId, memoized)
       return memoized
     }
-    const { bytes, identity } = await readStableJsonlFile(path, signal)
-    return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    return this.sharePreparation(this.currentPreparations, expectedId, path, probe, async (shared) => {
+      const { bytes, identity } = await readStableJsonlFile(path, shared)
+      return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), shared)
+    }, signal)
   }
 
   /** Decode and memoize one already-stable current physical snapshot. */
@@ -988,6 +966,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     signal?: AbortSignal,
   ): Promise<CurrentStoredLog> {
     let parsed: {
+      decodedBytes: number
       meta: SessionHeader
       inheritedEventCount: SessionLogOffsetType
       events: SessionEvent[]
@@ -996,13 +975,14 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal)
+        parsed = await this.readZstdPrefix(buffer, signal, path)
       } else {
         signal?.throwIfAborted()
         const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer)
         signal?.throwIfAborted()
         parsed = {
           meta,
+          decodedBytes: buffer.length,
           inheritedEventCount,
           events,
           tornTruncateTo: committedBytes < buffer.byteLength ? committedBytes : undefined,
@@ -1043,9 +1023,14 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private memoizeStoredLog(id: SessionId, stored: StoredLog): void {
     this.coldLogMemo.delete(id)
     this.coldLogMemo.set(id, stored)
-    for (const oldest of this.coldLogMemo.keys()) {
-      if (this.coldLogMemo.size <= COLD_LOG_MEMO_MAX_ENTRIES) break
+    // Keep at least one handoff: a read handle probes the same generation again on its first read.
+    let bytes = 0
+    for (const log of this.coldLogMemo.values()) bytes += log.decodedBytes
+    for (const [oldest, log] of this.coldLogMemo) {
+      if (this.coldLogMemo.size <= 1 || (this.coldLogMemo.size <= COLD_LOG_MEMO_MAX_ENTRIES
+        && bytes <= 2 * (this.budget || DEFAULT_PAGE_CACHE_BYTES))) break
       this.coldLogMemo.delete(oldest)
+      bytes -= log.decodedBytes
     }
   }
 
@@ -1075,21 +1060,25 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @param events - the validated contiguous batch, in seq order.
    * @param isMaterialized - whether the session already has a durable artifact.
    * @param inheritedEventCount - the exact fork-inherited prefix length written into a materializing header line.
+   * @param live - original routed events whose detached copies are being written.
    */
   async persistBatch(
     header: SessionHeader,
     events: readonly SessionEvent[],
     isMaterialized: boolean,
     inheritedEventCount: SessionLogOffsetType,
+    live?: readonly SessionEvent[],
   ): Promise<void> {
     this.coldLogMemo.delete(header.id)
     await this.ensureRootEncoding()
+    let frame: Frame | undefined
     if (isMaterialized) {
-      await this.appendLines(header, events)
+      frame = await this.appendLines(header, events)
     } else {
-      await this.materialize(header, inheritedEventCount, events)
+      frame = await this.materialize(header, inheritedEventCount, events)
       this.tracker.materialized(header.id)
     }
+    if (frame && live) this.pager?.commit(live, frame)
   }
 
   /**
@@ -1158,12 +1147,14 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return this.acquireLease(header.id, header.cwd)
   }
 
-  /** Decode complete frames and retain complete JSONL records from a torn final frame. */
+  /** Decode aligned frames and retain complete JSONL records from a torn final frame. */
   private async readZstdPrefix(
     buffer: Buffer,
     signal?: AbortSignal,
+    path?: string,
   ): Promise<{
     meta: SessionHeader
+    decodedBytes: number
     inheritedEventCount: SessionLogOffsetType
     events: SessionEvent[]
     tornTruncateTo: number | undefined
@@ -1189,7 +1180,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {
         signal?.throwIfAborted()
-        scanner.write(plaintext)
+        const { inputBytes, committedBytes, eventCount } = scanner.checkpoint()
+        const range = frames[frames.length - remainingFrames]
+        // Split rows and a repaired tail have no independently readable source frame.
+        if (this.pager && path && range && inputBytes === committedBytes && plaintext.at(-1) === 10
+          && inputBytes + plaintext.length >= Math.min(MAX_EAGER_PREFIX_BYTES, this.budget / 16)) {
+          const frame = { path, ...range, first: eventCount, bytes: plaintext.length }
+          scanner.write(plaintext, { pager: this.pager, frame })
+        } else {
+          scanner.write(plaintext)
+        }
         remainingFrames -= 1
         if (remainingFrames > 0 && performance.now() >= yieldDeadline) {
           await scheduler.yield()
@@ -1205,6 +1205,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       if (tornStart === undefined) {
         const prefix = scanner.finish()
         return {
+          decodedBytes: complete.inputBytes,
           meta: prefix.meta,
           inheritedEventCount: prefix.inheritedEventCount,
           events: prefix.events,
@@ -1229,6 +1230,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       scanner.write(recoveredPlaintext)
       const prefix = scanner.finish()
       return {
+        decodedBytes: complete.inputBytes + recoveredPlaintext.length,
         meta: prefix.meta,
         inheritedEventCount: prefix.inheritedEventCount,
         events: prefix.events,
@@ -1617,18 +1619,19 @@ export class JsonlSessionPersistence extends SessionPersistence {
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
-  ): Promise<void> {
+  ): Promise<Frame | undefined> {
     const project = projectDir(this.root, meta.cwd)
     const dir = sessionDir(this.root, meta.cwd, meta.id)
     const finalPath = logPath(this.root, meta.cwd, meta.id, this.compression)
     await this.rejectOppositeArtifact(meta.cwd, meta.id)
-    const content = await this.encodeMaterialization(meta, inheritedEventCount, events)
+    const { content, frame } = await this.encodeMaterialization(meta, inheritedEventCount, events, finalPath)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
       await this.materializeWin32(project, dir, finalPath, meta.id, content)
     } else {
       await this.materializePosix(project, dir, finalPath, meta.id, content)
     }
+    return frame
   }
 
   /* v8 ignore start -- Windows uses the Win32 durable-publish path; POSIX coverage exercises this peer. */
@@ -1726,22 +1729,20 @@ export class JsonlSessionPersistence extends SessionPersistence {
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
-  ): Promise<Buffer | string> {
+    path: string,
+  ): Promise<{ content: Buffer | string; frame?: Frame }> {
     const header = JSON.stringify(toHeaderLine(meta, meta.isSeeded ? inheritedEventCount : undefined)) + '\n'
-    if (events.length === 0) {
-      return this.compression === 'none' ? header : compressZstdFrame(header)
-    }
+    const first = events[0]
+    if (!first) return { content: this.compression === 'none' ? header : await compressZstdFrame(header) }
     const body = eventLines(events) + '\n'
-    if (this.compression === 'none') return header + body
+    if (this.compression === 'none') return { content: header + body }
     const headerFrame = await compressZstdFrame(header)
     const eventFrame = await compressZstdFrame(body)
-    return Buffer.concat([headerFrame, eventFrame])
-  }
-
-  /** Encode one durable append batch in the configured physical representation. */
-  private async encodeEventBatch(events: readonly SessionEvent[]): Promise<Buffer | string> {
-    const body = eventLines(events) + '\n'
-    return this.compression === 'zstd' ? compressZstdFrame(body) : body
+    const content = Buffer.concat([headerFrame, eventFrame])
+    return {
+      content,
+      frame: { path, start: headerFrame.length, end: content.length, bytes: Buffer.byteLength(body), first: first.seq },
+    }
   }
 
   /** fsync a POSIX directory so a just-created/renamed entry is crash-durable. */
@@ -1761,8 +1762,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * previous size before rethrowing because the unchanged cursor will retry the
    * batch; leaving partial bytes would create duplicate sequence numbers.
    */
-  private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
-    const content = await this.encodeEventBatch(events)
+  private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<Frame | undefined> {
+    const body = eventLines(events) + '\n'
+    const content = this.compression === 'zstd' ? await compressZstdFrame(body) : body
     const path = logPath(this.root, meta.cwd, meta.id, this.compression)
     const handle = await open(path, 'a')
     let closed = false
@@ -1786,6 +1788,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
         }
         throw error
       }
+      const first = events[0]
+      if (!first || typeof content === 'string') return undefined
+      return { path, start: before, end: before + content.length, bytes: Buffer.byteLength(body), first: first.seq }
     } finally {
       await closeAppendHandle()
     }
@@ -2190,6 +2195,7 @@ export const Config: z<Config> = z.object({
   root: z.string().required(),
   compression: JsonlCompressionSchema,
   listConcurrency: z.natural().min(1).default(DEFAULT_LIST_CONCURRENCY),
+  pageCacheBytes: z.natural().default(DEFAULT_PAGE_CACHE_BYTES),
 })
 
 /**

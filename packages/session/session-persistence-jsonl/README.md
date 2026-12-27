@@ -47,6 +47,7 @@ Choose this backend when consumers benefit from one artifact per session — nav
 | `root` | required | Root directory for all session files |
 | `compression` | `'zstd'` | Physical encoding: `'zstd'` checksummed frames, or `'none'` newline-delimited UTF-8 text |
 | `listConcurrency` | `3` | Maximum directory, header, and stat reads in flight, shared by every concurrent listing of this backend |
+| `pageCacheBytes` | `67108864` | Soft byte limit shared by Zstandard payloads across sessions, measured by uncompressed frame size. Set to `0` to disable paging. |
 
 JSONL fork creation copies the supplied child history into the child's file before returning its writer; it does not read the parent artifact. Read opens wait for an in-progress local writer close to finish draining before reading that Session's history; a failed drain stops the open.
 
@@ -83,6 +84,10 @@ The current-generation scanner applies the current codec owner’s structural ad
 Unloading the backend waits for the consumer unloads it triggers through `sessionPersistence` injection before removing live-event listeners and draining and closing remaining handles. Consumers must register cleanup in that injecting scope; unrelated scopes and explicit Session or handle closure have their own lifetimes. Programmatic mounting uses the plugin namespace (`import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'`) with `ctx.plugin`; access storage through `ctx.sessionPersistence`.
 
 ### Reading the logs
+
+Concurrent reads of the same file revision share one decode. The reader scans and validates every record. After a small eager prefix, it retains frame offsets instead of selected Assistant stream fields and PTC result payloads. Accessing an evicted field synchronously reads and decompresses its original frame, so the archive must remain available and reading a large frame can block the event loop. Split records and recovered tails stay in memory. No auxiliary files are written.
+
+Live fields remain in memory until their batch is durable. The cache favors recently used and expensive frames. First reads share one temporary slot to limit eviction during sequential scans. A frame larger than the budget may stay until the next event-loop turn. The budget does not include event metadata, model messages, the compressed input buffer, or values retained by callers.
 
 Materialized `stat` and `list` snapshots include the format catalog's header classification as `formatStatus`, alongside the translated logical `header`. They also include `location: { kind: 'jsonl', path }` and `modifiedAt`, the filesystem modification time of the selected generation in whole Unix milliseconds. A read-only preparation leaves the selected historical version unchanged; the status becomes `current` after publication of the successor. Unmaterialized pending Sessions omit `formatStatus`, `location`, and `modifiedAt`.
 

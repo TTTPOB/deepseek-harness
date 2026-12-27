@@ -44,6 +44,7 @@ export interface JsonlHandleStorage {
     events: readonly SessionEvent[],
     isMaterialized: boolean,
     inheritedEventCount: SessionLogOffset,
+    live?: readonly SessionEvent[],
   ): Promise<void>
   /** Materialize the header-only artifact for an explicitly flushed empty session. */
   persistHeader(header: SessionHeader, inheritedEventCount: SessionLogOffset): Promise<void>
@@ -271,12 +272,13 @@ export class JsonlSessionHandle implements SessionHandle {
   /**
    * Buffer one published live session event and arm the bounded batching
    * window when it is idle. The routing installer is the only caller.
-   * @param event - the live event, retained as a persistence-owned copy.
+   * @param event - the immutable live event published by SessionStore.
    * @param reportBackgroundFailure - observes a deadline-driven drain failure
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
    */
   enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
-    this.buffered.push(structuredClone(event))
+    // SessionStore publishes deeply frozen events. Keep their identity for the durable acknowledgement.
+    this.buffered.push(event)
     if (this.batchTimer !== undefined || this.drainPaused) return
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
@@ -309,7 +311,7 @@ export class JsonlSessionHandle implements SessionHandle {
         // while-guard saw is still here when the chained turn runs.
         const batch = this.buffered.splice(0)
         try {
-          await this.persistContiguous(materializeAppendBatch(batch))
+          await this.persistContiguous(materializeAppendBatch(batch), batch)
         } catch (error: unknown) {
           this.buffered = batch.concat(this.buffered)
           this.drainPaused = true
@@ -320,7 +322,7 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /** The shared durable-append body: contiguity, ownership, torn-tail repair, storage write, state advance. */
-  private async persistContiguous(batch: readonly SessionEvent[]): Promise<void> {
+  private async persistContiguous(batch: readonly SessionEvent[], live?: readonly SessionEvent[]): Promise<void> {
     if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'append')
     if (batch.length === 0) return
     await this.ensureLease()
@@ -339,7 +341,7 @@ export class JsonlSessionHandle implements SessionHandle {
       }
       this.state.recoveredTail = undefined
     }
-    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
+    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount, live)
     this.state.materialized = true
     this.state.cursor += batch.length
     this.state.primed = undefined

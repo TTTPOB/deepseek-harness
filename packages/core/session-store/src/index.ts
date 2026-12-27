@@ -194,10 +194,19 @@ function snapshotAppend(
   return { type, data: dataSnapshot, surface }
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Optional persistence owner of recoverable fields on detached append snapshots. */
+    sessionPager: { prepare(event: SessionEvent): void }
+  }
+}
+
 /** Construct and validate one live event from detached inputs. */
-function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: SessionSeq): SessionEvent {
+function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: SessionSeq, entry: SessionEntry | undefined): SessionEvent {
   const { type, data, surface } = snapshot
-  const event = deepFreeze({ type, seq, time: Date.now(), data, ...surface } as SessionEvent)
+  const event = { type, seq, time: Date.now(), data, ...surface } as SessionEvent
+  entry?.emitCtx.get('sessionPager')?.prepare(event)
+  deepFreeze(event)
   validateSessionEventData(event, `session event "${type}" at seq ${seq}`)
   return event
 }
@@ -374,7 +383,7 @@ export class Session implements SessionInterface {
     const snapshot = snapshotAppend(type, data, opts[0], `session event "${type}"`)
     // Payload getters can detach the Session while the snapshots are read.
     const entry = this.publicationEntry()
-    const event = createAppendEvent(snapshot, SessionSeq(this.log.length))
+    const event = createAppendEvent(snapshot, SessionSeq(this.log.length), entry)
     this.commit(event, entry)
     return event
   }
@@ -397,7 +406,7 @@ export class Session implements SessionInterface {
     // Payload getters may append to or detach the Session.
     const entry = this.publicationEntry()
     const startSeq = this.log.length
-    const events = snapshots.map((snapshot, index) => createAppendEvent(snapshot, SessionSeq(startSeq + index)))
+    const events = snapshots.map((snapshot, index) => createAppendEvent(snapshot, SessionSeq(startSeq + index), entry))
     const acceptSurface = this.surfaceManager.prepareBatch(events)
     if (entry !== undefined) entry.appending = true
     try {

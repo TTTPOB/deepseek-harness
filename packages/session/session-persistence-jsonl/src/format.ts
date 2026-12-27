@@ -8,6 +8,7 @@
  * @module dsh-session-persistence-jsonl/format
  */
 
+import type { Frame, SessionPager } from './pager.ts'
 import { isAbsolute, join } from 'node:path'
 import {
   SESSION_FORMAT_VERSION,
@@ -416,8 +417,9 @@ export class SessionLogScanner {
   /**
    * Consume the next raw plaintext chunk, retaining only an incomplete final record.
    * @param chunk - bytes immediately following all previously supplied bytes.
+   * @param page - optional backing frame for complete rows inside one aligned chunk.
    */
-  write(chunk: Buffer): void {
+  write(chunk: Buffer, page?: { pager: SessionPager; frame: Frame }): void {
     if (this.finished) throw new Error('cannot write to a finished session log scanner')
     const chunkStart = this.inputBytes
     this.inputBytes += chunk.length
@@ -435,7 +437,7 @@ export class SessionLogScanner {
         this.fragments = []
         this.fragmentBytes = 0
       }
-      this.consumeEventLine(line, chunkStart + newline + 1)
+      this.consumeEventLine(line, chunkStart + newline + 1, page)
       lineStart = newline + 1
     }
     if (lineStart < chunk.length) {
@@ -478,7 +480,7 @@ export class SessionLogScanner {
   }
 
   /** Decode one complete event row and update the contiguous prefix. */
-  private consumeEventLine(line: Buffer, endByte: number): void {
+  private consumeEventLine(line: Buffer, endByte: number, page?: { pager: SessionPager; frame: Frame }): void {
     this.eventLine += 1
     let decoded: unknown
     try {
@@ -519,6 +521,7 @@ export class SessionLogScanner {
         && (decoded as { type?: unknown }).type === 'turn/end') throw issue
       return
     }
+    page?.pager.restore(decoded, this.eventCount, page.frame)
     this.eventCount += 1
     this.committedBytes = endByte
   }

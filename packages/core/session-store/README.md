@@ -132,6 +132,8 @@ The [log format](../session/README.md#event-types-and-the-log-format) defines th
 
 ### Read the log
 
+When a persistence backend provides `sessionPager`, the store lets it install getters on detached single and batch append inputs before freezing the events. Event identity and synchronous reads are preserved. Evicted fields return frozen JSON values on reread, not necessarily the same nested object references.
+
 `session.seq` reads the current log length without materializing an array, and `session.eventAt(seq)` reads one accepted, deeply frozen event by sequence number. `session.snapshotEvents(fromSeq?, toSeqExclusive?)` materializes a frozen, stable snapshot of a half-open range; a complete current snapshot is cached until the next append. `eventAt()`, `snapshotEvents()`, and `ownEvents()` are deprecated: existing logic may remain unmigrated for now, but new production calls are prohibited. Repository test files may use these three readers under their scoped lint allowance ([policy](../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md)). Callers that only need a length use `seq`.
 
 <a id="write-experimental-plugin-records"></a>

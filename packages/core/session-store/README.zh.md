@@ -132,6 +132,8 @@ session.deriveMessages()         // the derived model history
 
 ### 读取日志
 
+持久化后端提供 `sessionPager` 时，存储会在冻结事件前允许它为单条或批量追加的输入副本安装 getter。事件对象身份和同步读取方式不变。已换出的字段回读后仍是冻结的 JSON 值，但嵌套对象的引用可能不同。
+
 `session.seq` 无需物化数组即可读取当前日志长度，`session.eventAt(seq)` 按序列号读取单个已接受且深度冻结的事件。`session.snapshotEvents(fromSeq?, toSeqExclusive?)` 会物化半开区间的冻结稳定快照；当前完整快照会缓存到下一次追加。`eventAt()`、`snapshotEvents()` 和 `ownEvents()` 已弃用：现有逻辑可以暂不迁移，但禁止新增生产调用。仓库测试文件可以在限定范围的 lint 豁免下使用这三个读取方法（[策略](../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.zh.md)）。只需要长度的调用方使用 `seq`。
 
 <a id="write-experimental-plugin-records"></a>

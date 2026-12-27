@@ -47,6 +47,7 @@ kind: "package-reference"
 | `root` | 必填 | 所有会话文件的根目录 |
 | `compression` | `'zstd'` | 物理编码：`'zstd'` 带校验和帧，或 `'none'` 换行分隔 UTF-8 文本 |
 | `listConcurrency` | `3` | 同时进行的目录、header 与 stat 读取上限，由该后端所有并发的列举共用 |
+| `pageCacheBytes` | `67108864` | 所有会话共用的 Zstandard 正文缓存软上限，按帧解压后的字节数计。设为 `0` 可关闭分页。 |
 
 JSONL fork 创建会把提供的子会话历史复制到子文件，再返回写句柄；它不读取父会话文件。读取打开会等待本进程中正在关闭的写者排空后，再读取该会话历史；排空失败会停止打开。
 
@@ -83,6 +84,10 @@ JSONL fork 创建会把提供的子会话历史复制到子文件，再返回写
 卸载后端时，会先等待经由 `sessionPersistence` 注入所触发的消费者卸载，再移除实时事件监听器、排空并关闭剩余句柄。消费者必须在该注入作用域中注册清理；无依赖关系的作用域，以及显式关闭的 Session 或句柄，各自遵循其生命周期。通过代码挂载时，使用插件命名空间（`import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'`）调用 `ctx.plugin`，并通过 `ctx.sessionPersistence` 访问存储。
 
 ### 读取日志
+
+同一文件版本的并发读取共用一次解码。读取器仍会扫描并校验每条记录。除开头一小段外，部分助手流字段与 PTC 结果正文只保留对应帧的位置。访问已换出的字段会同步读取并解压原帧，因此原归档必须保持可读，大帧回读可能阻塞事件循环。跨帧记录和断尾恢复的记录保留在内存中。后端不写辅助文件。
+
+实时字段在所属批次持久化成功前一直保留在内存中。缓存优先保留近期使用或重读成本高的帧。首次回读共用一个临时位置，减少顺序扫描对热点帧的影响。单帧超过预算时，最迟在下次事件循环释放。预算不包括事件元数据、模型消息、压缩输入缓冲区和调用方持有的值。
 
 已实体化的 `stat` 与 `list` 快照在转换后的逻辑 `header` 之外，通过 `formatStatus` 保留格式 catalog 的头部分类。它们还包含选中 generation 的 `location: { kind: 'jsonl', path }` 和 `modifiedAt`，后者是该文件的修改时间，以整 Unix 毫秒表示。只读准备不会改变所选历史版本；发布后继之后，状态才变为 `current`。尚未实体化的待定 Session 省略 `formatStatus`、`location` 和 `modifiedAt`。
 

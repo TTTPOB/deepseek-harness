@@ -1596,6 +1596,30 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
 
 
 
+  it('shares an in-flight current read between open and handle reads without sharing cancellation', async () => {
+    const header = meta('shared-current', '/work')
+    const path = rawLogPath(root, header.cwd, header.id)
+    await writeLog(ctx.sessionPersistence, header, oneTurnLog())
+    const pause = pausePhysicalRead(path)
+    const controller = new AbortController()
+    const backend = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    readTally.enabled = true
+    const opening = ctx.sessionPersistence.open(header.id, 'read', { signal: controller.signal })
+    await pause.entered
+    const reading = backend.readStoredLog(path, header.id)
+    try {
+      const active = Reflect.get(backend, 'currentPreparations') as Map<SessionId, { waiters: number }>
+      await expect.poll(() => active.get(header.id)?.waiters).toBe(2)
+      const reason = new Error('cancel one read')
+      controller.abort(reason)
+      await expect(opening).rejects.toBe(reason)
+    } finally {
+      pause.release()
+    }
+    expect((await reading).events).toEqual(oneTurnLog())
+    expect(readTally.bySuffix.get(path)).toBe(1)
+  })
+
   it('an unchanged cold log parses once across an observe-then-resume handoff', async () => {
     const m = meta('memo-handoff', '/work')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
