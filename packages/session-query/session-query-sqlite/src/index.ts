@@ -1,9 +1,9 @@
 /** SQLite-backed session search with service-owned, resumable worker warmup. */
 
 import { setImmediate } from 'node:timers/promises'
-import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
+import { Context, Service, FiberState, type Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type Session, type SessionId } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type { Config as JsonlConfig } from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -13,7 +13,6 @@ import SessionQueryEngine, {
   SESSION_QUERY_READ_WINDOW_MAX,
   SessionQueryError,
   assertSessionHeadersCompatible,
-  buildSessionEventSearchDocumentsBatched,
   readColdSessionLog,
 } from '@deepseek-ai/dsh-session-query'
 import type {
@@ -22,6 +21,7 @@ import type {
   SessionSearchHit, SessionSearchPage, SessionSearchRequest, SessionTitleSnapshot,
 } from '@deepseek-ai/dsh-session-query'
 import { createIndexTextExtractor, type IndexContentConfig } from './index-content.ts'
+import { captureLive, projectLive, type LiveCut } from './live.ts'
 import type { JournalMode, Synchronous } from './schema.ts'
 import { normalizeEventRequest, normalizeSessionRequest, SQLITE_MAX_PAGE_LIMIT } from './query.ts'
 import { SearchWorker } from './worker-client.ts'
@@ -88,6 +88,10 @@ export interface Config extends SessionQueryConfig {
   openAt?: OpenAt
   /** Cross-session warmup wait in milliseconds, from 0 (no wait) to 2,147,483,647. Defaults to 3000. */
   warmupWaitMs?: number
+  /** Maximum delay from the first pending event to background indexing in milliseconds. Defaults to 60,000. */
+  flushIntervalMs?: number
+  /** Number of event notifications that trigger an early background flush. Defaults to 1,024. */
+  batchMaxEvents?: number
   /** SQLite journal mode. Defaults to `wal`. */
   journalMode?: JournalMode
   /** SQLite synchronous mode; NORMAL is honored only with WAL. Defaults to FULL. */
@@ -125,6 +129,8 @@ interface ResolvedConfig extends IndexContentConfig {
   keysPath: string
   openAt: OpenAt
   warmupWaitMs: number
+  flushIntervalMs: number
+  batchMaxEvents: number
   journalMode: JournalMode
   synchronous: Synchronous
   defaultLimit: number
@@ -141,6 +147,13 @@ interface ResolvedConfig extends IndexContentConfig {
 const SCAN_BATCH_SIZE = 32
 const DEFAULT_WARMUP_WAIT_MS = 3000
 const MAX_WARMUP_WAIT_MS = 2_147_483_647
+const DEFAULT_FLUSH_INTERVAL_MS = 60_000
+const DEFAULT_BATCH_MAX_EVENTS = 1024
+
+interface Change {
+  readonly version: number
+  readonly cut?: LiveCut
+}
 
 interface Binding {
   readonly epoch: number
@@ -149,6 +162,7 @@ interface Binding {
   readonly reuseDisk: boolean
   readonly controller: AbortController
   readonly jobs: Map<SessionId, Promise<void>>
+  readonly live: Map<SessionId, LiveCut>
   readonly points: Set<SessionId>
   bound?: Promise<undefined>
   warm?: Promise<SessionQueryError | undefined>
@@ -165,6 +179,8 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     keysPath: z.string(),
     openAt: z.union(['startup', 'first-search', 'never'] as const).default('startup'),
     warmupWaitMs: z.number().step(1).min(0).max(MAX_WARMUP_WAIT_MS).default(DEFAULT_WARMUP_WAIT_MS),
+    flushIntervalMs: z.number().step(1).min(1).max(MAX_WARMUP_WAIT_MS).default(DEFAULT_FLUSH_INTERVAL_MS),
+    batchMaxEvents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_BATCH_MAX_EVENTS),
     journalMode: z.union(['wal', 'delete', 'truncate', 'persist'] as const).default('wal'),
     synchronous: z.union(['full', 'normal'] as const).default('full'),
     defaultLimit: z.number().step(1).min(1).max(SQLITE_MAX_PAGE_LIMIT).default(SESSION_QUERY_SQLITE_DEFAULT_LIMIT),
@@ -209,6 +225,11 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   private closing?: Promise<void>
   private readonly optionalPersistenceFiber: Fiber
   private readonly dirty = new Map<SessionId, number>()
+  private timer?: NodeJS.Timeout
+  private eventCount = 0
+  private pendingSince?: number
+  private queue: Promise<void> = Promise.resolve()
+  private background = false
 
   private readonly warnedSkips = new Set<string>()
   private lifecycleEpoch = 0
@@ -222,7 +243,10 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     this.optionalPersistenceFiber = ctx.inject(['sessionPersistence'], (childCtx: Context) => {
       const accepted = this.replaceSource(childCtx.sessionPersistence)
       childCtx.effect(() => () => {
-        if (this.binding === accepted && !this.closed) this.replaceSource()
+        if (this.binding !== accepted || this.closed) return
+        // Child effects can unload before the owner's close effect. Keep the reader bound for the final drain.
+        if (this.closing || ctx.fiber.uid === null || ctx.fiber.state === FiberState.UNLOADING) return this.close()
+        this.replaceSource()
       }, 'sessionQuerySqlite.persistenceBinding')
     })
     ctx.effect(() => async () => {
@@ -230,10 +254,13 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       await this.optionalPersistenceFiber.dispose()
     }, 'sessionQuerySqlite.close')
     if (this.config.openAt === 'never') return
-    ctx.on('session/created', session => this.noteLifecycle(session, false), { global: true })
-    ctx.on('session/event', session => this.noteLifecycle(session, true), { global: true })
-    ctx.on('session/flush', session => this.noteLifecycle(session, true), { global: true })
-    ctx.on('session/disposed', session => this.noteLifecycle(session, true), { global: true })
+    ctx.on('session/created', (session) => { this.noteLifecycle(session, false) }, { global: true })
+    ctx.on('session/event', (session) => { this.noteLifecycle(session, true, true) }, { global: true })
+    ctx.on('session/flush', (session) => { this.noteLifecycle(session, true) }, { global: true })
+    ctx.on('session/disposed', (session) => {
+      this.binding.live.delete(session.id)
+      this.noteLifecycle(session, true)
+    }, { global: true })
     for (const session of ctx.sessions.list()) this.noteLifecycle(session, false)
   }
 
@@ -253,12 +280,10 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     const signal = exec?.signal
     assertNotAborted(signal)
     const binding = this.start()
-    await this.refreshCorpus(binding, signal)
-    assertNotAborted(signal)
-    this.assertBinding(binding)
-    return waitWithAbort(this.requireWorker().call({
+    if (!binding.ready) await this.waitUntilReady(binding, signal)
+    return this.search(binding, signal, () => this.requireWorker().call({
       kind: 'sessions', epoch: binding.epoch, request: normalized, persisted: binding.source !== undefined,
-    }), signal)
+    }))
   }
 
   override async searchEvents(
@@ -269,22 +294,15 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     const signal = exec?.signal
     assertNotAborted(signal)
     const binding = this.start()
-    const idFilters = normalized.sessionFilters.filter(filter => filter.kind === 'id')
-    const [first, ...rest] = idFilters
-    if (first === undefined) await this.refreshCorpus(binding, signal)
-    else {
-      const ids = new Set(first.values)
-      for (const filter of rest) {
-        const allowed = new Set(filter.values)
-        for (const id of ids) if (!allowed.has(id)) ids.delete(id)
-      }
-      await this.refreshTargets(binding, ids, signal)
+    if (!binding.ready) {
+      // Before the first listing finishes, retain point reads of explicitly named historical sessions.
+      const first = normalized.sessionFilters.find(filter => filter.kind === 'id')
+      if (first === undefined) await this.waitUntilReady(binding, signal)
+      else await this.refreshTargets(binding, new Set(first.values), signal)
     }
-    assertNotAborted(signal)
-    this.assertBinding(binding)
-    return waitWithAbort(this.requireWorker().call({
+    return this.search(binding, signal, () => this.requireWorker().call({
       kind: 'events', epoch: binding.epoch, request: normalized, persisted: binding.source !== undefined,
-    }), signal)
+    }))
   }
 
   protected override readPersistedTitle(
@@ -311,23 +329,18 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return waitWithAbort(run(worker, binding.epoch), signal)
   }
 
-  private async refreshCorpus(binding: Binding, signal: AbortSignal | undefined): Promise<void> {
-    if (!binding.ready) {
-      const { warmupWaitMs } = this.config
-      const failure = binding.failure ?? (binding.warm !== undefined && warmupWaitMs > 0
-        ? await waitForWarmup(binding.warm, warmupWaitMs, signal)
-        : undefined)
-      assertNotAborted(signal)
-      this.assertBinding(binding)
-      if (failure !== undefined) {
-        delete binding.failure
-        throw failure
-      }
-      if (!binding.ready) throw warming()
+  private async waitUntilReady(binding: Binding, signal: AbortSignal | undefined): Promise<void> {
+    const { warmupWaitMs } = this.config
+    const failure = binding.failure ?? (binding.warm !== undefined && warmupWaitMs > 0
+      ? await waitForWarmup(binding.warm, warmupWaitMs, signal)
+      : undefined)
+    assertNotAborted(signal)
+    this.assertBinding(binding)
+    if (failure !== undefined) {
+      delete binding.failure
+      throw failure
     }
-    for (const id of [...this.dirty.keys()]) {
-      await waitWithAbort(this.refresh(binding, id), signal)
-    }
+    if (!binding.ready) throw warming()
   }
 
   private async refreshTargets(binding: Binding, ids: ReadonlySet<SessionId>, signal: AbortSignal | undefined): Promise<void> {
@@ -345,15 +358,13 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   /** Stop accepted work and release the worker connection. */
   close(): Promise<void> {
     if (this.closing !== undefined) return this.closing
-    this.closed = true
-    this.binding.controller.abort()
-
-    this.closing = this.worker?.close() ?? Promise.resolve()
+    this.disarm()
+    this.closing = this.drainAndClose()
     return this.closing
   }
 
   private assertEnabled(): void {
-    if (this.closed) throw indexClosed()
+    if (this.closing || this.closed) throw indexClosed()
     if (this.config.openAt === 'never') throw new SessionQueryError(
       'session search is disabled: this deployment configures the session-query index with openAt "never"',
       'SESSION_QUERY_SEARCH_DISABLED',
@@ -380,10 +391,11 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
 
   private replaceSource(source?: SessionPersistence): Binding {
     this.binding.controller.abort()
+    this.disarm()
     const accepted = newBinding(this.binding.epoch + 1, !this.seenSource, source)
     this.binding = accepted
     if (source !== undefined) this.seenSource = true
-    if (this.config.openAt === 'never') return accepted
+    if (this.config.openAt === 'never' || this.closing) return accepted
     for (const session of this.ctx.sessions.list()) this.noteLifecycle(session, false)
 
     if (this.worker !== undefined) this.warm(accepted)
@@ -406,6 +418,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     if (binding.ready || binding.warm !== undefined || binding.failure !== undefined) return
     binding.warm = this.scan(binding).then(() => {
       binding.ready = true
+      this.schedule()
       binding.points.clear()
       return undefined
     }, (error: unknown) => {
@@ -446,7 +459,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         seen.add(id)
         await this.refresh(binding, id, binding.points.has(id) || this.dirty.has(id) ? undefined : snapshot)
       }
-      this.ctx.logger.debug('session-search warmup: ' + Math.min(from + batch.length, count) + '/' + count)
+      this.ctx.logger.debug('session-search warmup: %d/%d', Math.min(from + batch.length, count), count)
       await setImmediate(undefined, { signal })
     }
     let after = ''
@@ -461,12 +474,103 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     }
   }
 
-  private noteLifecycle(session: Session, writes: boolean): void {
+  private noteLifecycle(session: Session, writes: boolean, event = false): void {
+    if (this.closing || this.closed) return
     this.dirty.set(session.id, ++this.lifecycleEpoch)
     if (session.header.origin === 'subagent' && session.header.parentSession !== undefined) {
       this.dirty.set(session.header.parentSession, ++this.lifecycleEpoch)
     }
     this.writesPending ||= writes
+    this.pendingSince ??= performance.now()
+    if (event) this.eventCount++
+    this.schedule()
+  }
+
+  private disarm(): void {
+    clearTimeout(this.timer)
+    delete this.timer
+    delete this.pendingSince
+    this.eventCount = 0
+  }
+
+  private schedule(): void {
+    if (this.closed || this.closing || !this.binding.ready || this.background || !this.dirty.size) return
+    if (this.eventCount >= this.config.batchMaxEvents) {
+      this.runBackground()
+    } else if (!this.timer) {
+      const elapsed = this.pendingSince === undefined ? 0 : performance.now() - this.pendingSince
+      this.timer = setTimeout(() => { this.runBackground() }, Math.max(1, this.config.flushIntervalMs - elapsed)).unref()
+    }
+  }
+
+  private runBackground(): void {
+    const binding = this.binding
+    this.background = true
+    void this.enqueue(binding, async () => {}).catch((error: unknown) => {
+      if (!binding.controller.signal.aborted) this.ctx.logger.warn('session-search background update failed: ' + asError(error).message)
+    }).finally(() => {
+      this.background = false
+      this.schedule()
+    })
+  }
+
+  private search<T>(binding: Binding, signal: AbortSignal | undefined, query: () => Promise<T>): Promise<T> {
+    const started = performance.now()
+    return waitWithAbort(this.enqueue(binding, async () => {
+      assertNotAborted(signal)
+      const ready = performance.now()
+      const result = await query()
+      this.ctx.logger.debug('session-search barrier=%dms query=%dms', Math.round(ready - started), Math.round(performance.now() - ready))
+      return result
+    }), signal)
+  }
+
+  // Capture the upper bounds before joining the FIFO. New notifications form a later batch;
+  // a failed or cancelled query never acknowledges an uncommitted prefix.
+  private enqueue<T>(binding: Binding, after: () => Promise<T>): Promise<T> {
+    this.assertBinding(binding)
+    const changes = new Map<SessionId, Change>()
+    for (const [id, version] of this.dirty) {
+      const session = this.ctx.sessions.get(id)
+      changes.set(id, session ? { version, cut: captureLive(session, binding.live.get(id)) } : { version })
+    }
+    this.disarm()
+    const work = this.queue.then(async () => {
+      this.assertBinding(binding)
+      const start = performance.now()
+      for (const [id, change] of changes) {
+        if (!this.dirty.has(id)) continue
+        await binding.jobs.get(id)
+        if (this.dirty.has(id)) await this.refresh(binding, id, undefined, change)
+      }
+      this.assertBinding(binding)
+      if (changes.size) this.ctx.logger.debug('session-search update: %d sessions in %dms', changes.size, Math.round(performance.now() - start))
+      return after()
+    })
+    this.queue = work.then(() => {}, () => { this.schedule() })
+    return work
+  }
+
+  private async drainAndClose(): Promise<void> {
+    try {
+      const binding = this.binding
+      if (binding.ready) await this.enqueue(binding, async () => {
+        // Live rows are connection-local. Checkpoint only what the JSONL worker actually observes on disk.
+        if (!binding.jsonl || !binding.source || this.config.path === ':memory:' || !binding.live.size) return
+        await this.flush(binding.source)
+        const worker = this.requireWorker()
+        for (const id of binding.live.keys()) {
+          const snapshot = await worker.call({ kind: 'stat', epoch: binding.epoch, id })
+          if (!snapshot || this.skip(snapshot)) continue
+          const result = await worker.call({ kind: 'stored', epoch: binding.epoch, snapshot, reuseDisk: binding.reuseDisk })
+          if (result === 'changed') this.ctx.logger.debug('session-search: changed during shutdown; recheck at next startup')
+        }
+      })
+    } finally {
+      this.closed = true
+      this.binding.controller.abort()
+      await this.worker?.close()
+    }
   }
 
   private flush(source: SessionPersistence): Promise<void> | undefined {
@@ -480,10 +584,10 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return this.flushing
   }
 
-  private refresh(binding: Binding, id: SessionId, listed?: SessionPersistenceSnapshot): Promise<void> {
+  private refresh(binding: Binding, id: SessionId, listed?: SessionPersistenceSnapshot, change?: Change): Promise<void> {
     const active = binding.jobs.get(id)
     if (active !== undefined) return active
-    const work = this.refreshSession(binding, id, listed).catch((error: unknown) => {
+    const work = this.refreshSession(binding, id, listed, change).catch((error: unknown) => {
       this.assertBinding(binding)
       throw persistenceError(error)
     }).finally(() => binding.jobs.delete(id))
@@ -491,13 +595,13 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return work
   }
 
-  private async refreshSession(binding: Binding, id: SessionId, listed?: SessionPersistenceSnapshot): Promise<void> {
+  private async refreshSession(binding: Binding, id: SessionId, listed?: SessionPersistenceSnapshot, change?: Change): Promise<void> {
     this.assertBinding(binding)
     const worker = this.requireWorker()
     const { epoch, source, jsonl, reuseDisk, controller } = binding
     const { signal } = controller
-    const observedEpoch = this.dirty.get(id)
-    if (source !== undefined) await this.flush(source)
+    const observedEpoch = change?.version ?? this.dirty.get(id)
+    if (source !== undefined && !this.ctx.sessions.get(id)) await this.flush(source)
     const stat = () => jsonl === undefined ? source?.stat(id, { signal }) : worker.call({ kind: 'stat', epoch, id })
     let snapshot = listed ?? await stat()
     let session = this.ctx.sessions.get(id)
@@ -527,20 +631,24 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       // A created-but-unmaterialized JSONL session exists only in the Host writer catalog.
       if (snapshot === undefined && jsonl !== undefined) snapshot = await source?.stat(id, { signal })
       if (snapshot !== undefined) assertSessionHeadersCompatible(session.header, snapshot.header)
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const events = session.snapshotEvents()
-      const header = session.header
-      const documents = await buildSessionEventSearchDocumentsBatched(id, events, signal, this.extractIndexText)
-      this.assertBinding(binding)
-      await worker.call({ kind: 'live', epoch, id, persisted: snapshot !== undefined,
-        entry: { header, inheritedEventCount: session.inheritedEventCount, documents, fingerprint: String(observedEpoch ?? 0) } })
+      const prior = binding.live.get(id)
+      const cut = change?.cut?.session === session ? change.cut : captureLive(session, prior)
+      if (prior?.session !== session || prior.end <= cut.end) {
+        const from = prior?.session === session ? prior.end : SessionLogOffset(0)
+        const { documents, shadowed } = await projectLive(cut, from, signal, this.extractIndexText)
+        this.assertBinding(binding)
+        await worker.call({ kind: 'live', epoch, id, persisted: snapshot !== undefined,
+          ...(prior?.session === session ? { shadowed } : {}),
+          entry: { header: session.header, inheritedEventCount: session.inheritedEventCount,
+            documents, fingerprint: String(observedEpoch ?? 0) } })
+        binding.live.set(id, { session, end: cut.end, generation: cut.generation })
+      }
     } else {
       await worker.call({ kind: 'live', epoch, id, persisted: false })
+      binding.live.delete(id)
     }
-    if (this.dirty.get(id) === observedEpoch) {
-      this.dirty.delete(id)
-
-    }
+    this.assertBinding(binding)
+    if (this.dirty.get(id) === observedEpoch) this.dirty.delete(id)
   }
 
   private skip(snapshot: SessionPersistenceSnapshot): boolean {
@@ -550,7 +658,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     if (!this.warnedSkips.has(key)) {
       this.warnedSkips.add(key)
       this.ctx.logger.warn('session search: session "' + snapshot.header.id + '" exceeds maxIndexedSessionBytes ('
-        + this.config.maxIndexedSessionBytes + '); its stored history stays out of full-text search')
+        + String(this.config.maxIndexedSessionBytes) + '); its stored history stays out of full-text search')
     }
     return true
   }
@@ -560,7 +668,7 @@ function newBinding(epoch: number, reuseDisk: boolean, source?: SessionPersisten
   const jsonl = jsonlConfig(source)
   return {
     epoch, reuseDisk, ...(source === undefined ? {} : { source }), ...(jsonl === undefined ? {} : { jsonl }),
-    controller: new AbortController(), jobs: new Map(), points: new Set(), ready: false,
+    controller: new AbortController(), jobs: new Map(), live: new Map(), points: new Set(), ready: false,
   }
 }
 
@@ -586,6 +694,8 @@ function resolveConfig(config: Config): ResolvedConfig {
     keysPath: config.keysPath ?? (config.path === ':memory:' ? ':memory:' : `${config.path}.keys.db`),
     openAt: config.openAt ?? 'startup',
     warmupWaitMs: config.warmupWaitMs ?? DEFAULT_WARMUP_WAIT_MS,
+    flushIntervalMs: config.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS,
+    batchMaxEvents: config.batchMaxEvents ?? DEFAULT_BATCH_MAX_EVENTS,
     journalMode: config.journalMode ?? 'wal',
     synchronous: config.synchronous ?? 'full',
     defaultLimit: config.defaultLimit ?? SESSION_QUERY_SQLITE_DEFAULT_LIMIT,
@@ -614,6 +724,11 @@ function resolveConfig(config: Config): ResolvedConfig {
   if (!openPhases.includes(resolved.openAt)) throw invalidConfig('openAt is not supported')
   if (!Number.isInteger(resolved.warmupWaitMs) || resolved.warmupWaitMs < 0 || resolved.warmupWaitMs > MAX_WARMUP_WAIT_MS) {
     throw invalidConfig(`warmupWaitMs must be an integer between 0 and ${MAX_WARMUP_WAIT_MS}`)
+  }
+  assertPositiveInteger('flushIntervalMs', resolved.flushIntervalMs)
+  assertPositiveInteger('batchMaxEvents', resolved.batchMaxEvents)
+  if (resolved.flushIntervalMs > MAX_WARMUP_WAIT_MS || !Number.isSafeInteger(resolved.batchMaxEvents)) {
+    throw invalidConfig('flushIntervalMs exceeds the timer range or batchMaxEvents exceeds the safe integer range')
   }
   assertPageLimit('defaultLimit', resolved.defaultLimit)
   assertPageLimit('maxLimit', resolved.maxLimit)
@@ -647,7 +762,8 @@ function resolveConfig(config: Config): ResolvedConfig {
   }
   const journalModes: readonly string[] = ['wal', 'delete', 'truncate', 'persist']
   if (!journalModes.includes(resolved.journalMode)) throw invalidConfig('journalMode is not supported')
-  if (resolved.synchronous !== 'full' && resolved.synchronous !== 'normal') throw invalidConfig('synchronous is not supported')
+  const modes: readonly string[] = ['full', 'normal']
+  if (!modes.includes(resolved.synchronous)) throw invalidConfig('synchronous is not supported')
   return resolved
 }
 

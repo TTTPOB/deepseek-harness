@@ -102,7 +102,7 @@ async function dispatch(command: Command): Promise<Result[keyof Result]> {
       store.writeStored({ header, inheritedEventCount, documents }, snapshot.revision, foldSessionTitle(events))
       return 'written'
     }
-    case 'live': store.writeLive(command.id, command.entry, command.persisted); return undefined
+    case 'live': store.writeLive(command.id, command.entry, command.persisted, command.shadowed); return undefined
     case 'indexed': return store.listIds(command.after, command.limit)
     case 'remove': store.removeStored(command.ids); return undefined
     case 'sessions': return store.searchSessions(command.request, command.persisted)

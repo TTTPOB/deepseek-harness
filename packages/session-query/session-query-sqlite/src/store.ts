@@ -138,17 +138,18 @@ export class SearchStore {
   }
 
   /**
-   * Replace or retire one live overlay, leaving durable rows untouched.
+   * Update or retire one live overlay, leaving durable rows untouched.
    * @param id - identity of the overlay.
-   * @param entry - exact live projection, absent when retired.
+   * @param entry - live projection or its suffix, absent when retired.
    * @param persisted - whether the identity is visible to persistence.
+   * @param shadowed - older positions to retire when appending a suffix. Omit to replace the projection.
    */
-  writeLive(id: SessionId, entry: ObservedLiveSession | undefined, persisted: boolean): void {
+  writeLive(id: SessionId, entry: ObservedLiveSession | undefined, persisted: boolean, shadowed?: readonly number[]): void {
     const row = this.db.prepare('SELECT fingerprint, persisted FROM temp.live_sessions WHERE id = ?').get(id)
     if (entry === undefined ? row === undefined : row?.fingerprint === entry.fingerprint && row.persisted === Number(persisted)) return
     this.transaction(() => {
       if (entry === undefined) this._deleteSession('live', id)
-      else this._replaceLiveSession(entry, persisted)
+      else this._writeLiveSession(entry, persisted, shadowed)
     })
   }
 
@@ -239,7 +240,7 @@ export class SearchStore {
     this._upsertDocuments('persisted', entry)
   }
 
-  private _replaceLiveSession(entry: ObservedLiveSession, persisted: boolean): void {
+  private _writeLiveSession(entry: ObservedLiveSession, persisted: boolean, shadowed?: readonly number[]): void {
     const db = this.db
     db.prepare(`
       INSERT INTO temp.live_sessions
@@ -254,14 +255,20 @@ export class SearchStore {
       entry.fingerprint,
       persisted ? 1 : 0,
     )
-    this._upsertDocuments('live', entry)
+    if (shadowed?.length) {
+      const shadow = db.prepare(`UPDATE temp.live_docs SET surface = 'shadowed'
+        WHERE rowid = (SELECT doc_rowid FROM temp.live_doc_keys WHERE session_id = ? AND seq = ?)
+          AND surface = 'current'`)
+      for (const seq of shadowed) shadow.run(entry.header.id, seq)
+    }
+    this._upsertDocuments('live', entry, shadowed !== undefined)
   }
 
-  private _upsertDocuments(source: 'persisted' | 'live', entry: ObservedSession): void {
+  private _upsertDocuments(source: 'persisted' | 'live', entry: ObservedSession, append = false): void {
     const db = this.db
     const { docs: table, keys } = documentTables(source)
     // CROSS JOIN pins the indexed key table as the outer loop; FTS rows are then fetched by rowid.
-    const rows = db.prepare(`SELECT d.rowid AS rowid, d.seq AS seq, d.text AS text, d.type AS type,
+    const rows = append ? [] : db.prepare(`SELECT d.rowid AS rowid, d.seq AS seq, d.text AS text, d.type AS type,
       d.time AS time, d.surface AS surface
       FROM ${keys} k CROSS JOIN ${table} d ON d.rowid = k.doc_rowid
       WHERE k.session_id = ?`).all(entry.header.id) as Array<{

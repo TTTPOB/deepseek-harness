@@ -46,6 +46,8 @@ Choose it when you want full-text recall over prior sessions with ranking and pa
 | `keysPath` | `<path>.keys.db` | Dedicated document-key sidecar path, or `:memory:` (the default when `path` is `:memory:`); must differ from `path` |
 | `openAt` | `startup` | `startup` opens at activation; `first-search` defers the SQLite module until the first search; `never` disables full-text search while inherited reads stay available |
 | `warmupWaitMs` | `3000` | Maximum wait for background warmup on a cross-session search, in milliseconds; `0` returns immediately |
+| `flushIntervalMs` | `60000` | Milliseconds from the first pending change until a background update is requested (1–2147483647); no idle polling |
+| `batchMaxEvents` | `1024` | Global event count that requests an earlier update (positive safe integer); does not cap a search |
 | `journalMode` | `wal` | `wal`, `delete`, `truncate`, or `persist` |
 | `synchronous` | `full` | `normal` is honored only with WAL, for both index files |
 | `defaultLimit` | `20` | Page size when a request omits `limit` |
@@ -130,7 +132,9 @@ The design history lives in the [SQLite FTS5 session search note](../../../.agen
 
 ### Index lifecycle
 
-One worker owns SQLite and the JSONL reader. It reads, decompresses, and projects durable logs off the Host thread. Each changed stored session commits its revision, FTS rows, keys, and logged title observation in a new generation. For a binding that allows disk reuse, reopening skips committed revisions and reads known titles or known absences without reading or decompressing the full event log. A foreground title read can fill an unknown title for an already indexed revision without advancing its generation. Lifecycle events mark changed sessions dirty, and live projection yields between batches on the Host. Non-JSONL backends supply raw logs through the generic persistence interface on their owning thread.
+After warmup, either threshold queues the pending sessions and their event bounds. Both searches enter the same FIFO without waiting for the timer. Before running the query, the service commits all changes this process observed at admission, regardless of the search filters. Later appends belong to the next batch. Failed updates remain pending; a search that cannot catch up fails instead of returning stale results. Cancellation never rolls back shared indexing. Debug logs separate update, barrier wait and query times.
+
+After the initial live projection, each owner reads and extracts only its new range. A replacement also retires shadowed documents in the same transaction. A new owner replaces the overlay. One worker owns SQLite and the JSONL reader. It commits stored documents, keys and title observations together. Unchanged revisions reuse the disk index; a changed cold session is read in full. Normal shutdown of a ready service drains pending changes and, for file-backed indexes, reconciles live JSONL sessions against durable bytes. Other persistence backends supply logs on their owning thread.
 
 Compound queries first store candidates from the complete expression in a connection-local table. Each positive phrase has one scoring MATCH cursor per source. A cross join puts that cursor on the outside and checks candidate rowids before computing `bm25`. The complete expression highlights only the bounded result page. Changed live bodies update their FTS rows and token lengths together.
 

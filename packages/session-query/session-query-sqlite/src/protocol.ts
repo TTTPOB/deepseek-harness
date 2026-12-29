@@ -43,7 +43,7 @@ export type Command =
   | { kind: 'snapshots'; epoch: number; from: number; limit: number }
   | { kind: 'stat'; epoch: number; id: SessionId }
   | { kind: 'stored'; epoch: number; snapshot: SessionPersistenceSnapshot; reuseDisk: boolean; log?: SearchLog }
-  | { kind: 'live'; epoch: number; id: SessionId; entry?: ObservedLiveSession; persisted: boolean }
+  | { kind: 'live'; epoch: number; id: SessionId; entry?: ObservedLiveSession; persisted: boolean; shadowed?: readonly number[] }
   | { kind: 'read-title'; epoch: number; id: SessionId; revision: SessionPersistenceRevision }
   | { kind: 'backfill-title'; epoch: number; id: SessionId; revision: SessionPersistenceRevision; title: SessionTitleSnapshot | undefined }
   | { kind: 'indexed'; epoch: number; after: string; limit: number }

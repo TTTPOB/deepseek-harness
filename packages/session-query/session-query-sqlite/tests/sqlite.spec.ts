@@ -351,6 +351,12 @@ describe('SQLite session search', () => {
       path: ':memory:',
       openAt: 'later' as never,
     })).toThrow()
+    for (const invalid of [0, -1, 0.5, 2 ** 31]) {
+      expect(() => new SqliteSessionQueryEngine.Config({ path: ':memory:', flushIntervalMs: invalid })).toThrow()
+    }
+    for (const invalid of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => new SqliteSessionQueryEngine.Config({ path: ':memory:', batchMaxEvents: invalid })).toThrow()
+    }
     for (const warmupWaitMs of [-1, 0.5, 2 ** 31]) {
       expect(() => new SqliteSessionQueryEngine.Config({ path: ':memory:', warmupWaitMs })).toThrow()
     }
@@ -2096,6 +2102,119 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
     expect(openB).not.toHaveBeenCalled()
     await searchB.dispose()
     await persistenceB.dispose()
+  })
+})
+
+function appendText(session: Session, text: string) {
+  return session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text }], source: { kind: 'user' },
+  }), { surfaceOp: 'append' })
+}
+
+describe('background indexing and search barriers', () => {
+  it.each(['timer', 'count'] as const)('drains on %s without any search and reads only new positions', async (trigger) => {
+    const ctx = await liveContext({ path: ':memory:', flushIntervalMs: trigger === 'timer' ? 40 : 60_000, batchMaxEvents: 2 })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('background') })
+    await searchSessions(ctx, { query: 'needle' })
+    const prefix = session.seq
+    const reads = vi.spyOn(session, 'readEvents')
+    appendText(session, 'needle one')
+    if (trigger === 'count') {
+      await delay(15)
+      expect(reads).not.toHaveBeenCalled()
+      appendText(session, 'needle two')
+    }
+    await vi.waitFor(() => { expect(reads).toHaveBeenCalledWith(prefix, session.seq) })
+    expect((await searchEvents(ctx, { query: 'needle' })).items).toHaveLength(trigger === 'count' ? 2 : 1)
+    expect(reads).toHaveBeenCalledTimes(1)
+    reads.mockRestore()
+  })
+
+  it('queues a global barrier between two live cuts even with an in-flight batch and a continuously active child', async () => {
+    const ctx = await liveContext({ path: ':memory:', batchMaxEvents: 2 })
+    const parent = await createLiveSession(ctx, { id: brandString<SessionId>('parent') })
+    const child = await createLiveSession(ctx, { id: brandString<SessionId>('child'),
+      meta: { parentSession: parent.id, origin: 'subagent', delegationDepth: 1 } })
+    const other = await createLiveSession(ctx, { id: brandString<SessionId>('unrelated') })
+    await searchSessions(ctx, { query: 'needle' })
+    const started = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const read = child.readEvents.bind(child)
+    const spy = vi.spyOn(child, 'readEvents').mockImplementationOnce(async (from, to) => {
+      started.resolve(undefined)
+      await release.promise
+      return read(from, to)
+    })
+    const otherReads = vi.spyOn(other, 'readEvents')
+    try {
+      appendText(child, 'needle first')
+      appendText(child, 'needle second')
+      await started.promise
+      appendText(child, 'needle third')
+      appendText(other, 'unrelated')
+      const request = { query: 'needle', sessionFilters: sessionIds(child.id) }
+      const barrier = ctx.sessionQuery.searchEvents(request)
+      appendText(child, 'needle later')
+      release.resolve(undefined)
+      const hits = await barrier
+      expect(hits.items.map(x => x.snippet).sort()).toEqual(['needle first', 'needle second', 'needle third'])
+      expect(otherReads).toHaveBeenCalled()
+      expect((await ctx.sessionQuery.searchEvents(request)).items).toHaveLength(4)
+    } finally {
+      release.resolve(undefined)
+      spy.mockRestore()
+      otherReads.mockRestore()
+    }
+  })
+
+  it('shadows previous documents without re-reading the prefix and keeps extra source references current', async () => {
+    const ctx = await liveContext()
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('replacement') })
+    const first = appendText(session, 'needle original')
+    const keep = appendText(session, 'needle retained')
+    await searchSessions(ctx, { query: 'needle' })
+    const from = session.seq
+    const reads = vi.spyOn(session, 'readEvents')
+    session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'needle summary' }], source: { kind: 'user' } }), {
+      surfaceOp: { op: 'replace', startSeq: first.seq, endSeq: first.seq }, sourceEventSeqs: [first.seq, keep.seq],
+    })
+    const page = await ctx.sessionQuery.searchEvents({ query: 'needle' })
+    expect(page.items.map(x => [x.snippet, x.surface]).sort()).toEqual([
+      ['needle original', 'shadowed'], ['needle retained', 'current'], ['needle summary', 'current'],
+    ])
+    expect(reads).toHaveBeenCalledWith(from, session.seq)
+    reads.mockRestore()
+  })
+
+  it('keeps failed ranges pending and does not report stale hits after a failed barrier', async () => {
+    const ctx = await liveContext()
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('retry') })
+    await searchSessions(ctx, { query: 'needle' })
+    const read = vi.spyOn(session, 'readEvents').mockRejectedValueOnce(new Error('failed range'))
+    appendText(session, 'needle')
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' })).rejects.toThrow('failed range')
+    expect((await ctx.sessionQuery.searchSessions({ query: 'needle' })).items).toHaveLength(1)
+    read.mockRestore()
+  })
+
+  it('indexes persisted live rows during normal shutdown without a preceding search', async () => {
+    const root = await temporaryPath('sessions')
+    const path = await temporaryPath()
+    const ctx = new Context()
+    contexts.add(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(JsonlSessionPersistence, { root })
+    const engine = await ctx.plugin(SqliteSessionQueryEngine, { path })
+    await searchSessions(ctx, { query: 'warmup' })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('shutdown') })
+    appendText(session, 'needle before shutdown')
+    await ctx.sessions.flush(session)
+    await engine.dispose()
+    using db = new DatabaseSync(path, { readOnly: true })
+    expect(db.prepare('SELECT seq FROM persisted_docs WHERE text MATCH ?').all('needle')).toHaveLength(1)
+    expect(db.prepare('SELECT revision FROM persisted_sessions WHERE id = ?').get(session.id)?.revision).toBeDefined()
   })
 })
 
